@@ -1,0 +1,37 @@
+services:
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: hahaton2026-web
+    ports:
+      # Привязка к 127.0.0.1:8000 — готово для VS Code Server Port Forwarding.
+      # При необходимости переопределите через переменные: APP_HOST=0.0.0.0 APP_PORT=8080
+      - "${APP_HOST:-127.0.0.1}:${APP_PORT:-8000}:8000"
+    environment:
+      DATA_DIR: /workspace/data
+      ARTIFACTS_DIR: /workspace/artifacts
+    volumes:
+      - ./app:/workspace/app
+      - ./ml:/workspace/ml
+      - ./data:/workspace/data:ro
+      - ./artifacts:/workspace/artifacts
+    command:
+      - uvicorn
+      - app.main:app
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8000"
+      - --reload
+      - --reload-dir
+      - /workspace/app
+      - --reload-dir
+      - /workspace/ml
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+    restart: unless-stopped

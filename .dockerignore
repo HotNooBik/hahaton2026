@@ -1,0 +1,16 @@
+.git
+.gitignore
+.venv
+__pycache__
+*.pyc
+*.pyo
+*.pyd
+.ipynb_checkpoints
+.pytest_cache
+.ruff_cache
+.mypy_cache
+docs
+sandbox
+data
+artifacts
+README.md
