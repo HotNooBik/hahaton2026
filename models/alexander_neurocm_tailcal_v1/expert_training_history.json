@@ -1,0 +1,345 @@
+{
+  "source": "artifacts/experiments/alexander_neurocm_stacking_v1/expert_train.log",
+  "split": "fold_0 train",
+  "experiment": "Expert training for the out-of-fold calibration experiment",
+  "quantity": "Mean training loss reported by each expert trainer",
+  "elapsed_seconds_scope": "Seconds since the start of the corresponding expert stage",
+  "series": [
+    {
+      "partition": "oof_0",
+      "expert": "FastNeuroCM",
+      "total_epochs": 320,
+      "points": [
+        {
+          "epoch": 1,
+          "train_loss": 0.0771284,
+          "elapsed_seconds": 0.5
+        },
+        {
+          "epoch": 40,
+          "train_loss": 0.00100618,
+          "elapsed_seconds": 6.4
+        },
+        {
+          "epoch": 80,
+          "train_loss": 0.000754132,
+          "elapsed_seconds": 12.3
+        },
+        {
+          "epoch": 120,
+          "train_loss": 0.000562337,
+          "elapsed_seconds": 18
+        },
+        {
+          "epoch": 160,
+          "train_loss": 0.000402803,
+          "elapsed_seconds": 23.7
+        },
+        {
+          "epoch": 200,
+          "train_loss": 0.000254897,
+          "elapsed_seconds": 29.6
+        },
+        {
+          "epoch": 240,
+          "train_loss": 0.000211403,
+          "elapsed_seconds": 35.5
+        },
+        {
+          "epoch": 280,
+          "train_loss": 0.000168586,
+          "elapsed_seconds": 41.5
+        },
+        {
+          "epoch": 320,
+          "train_loss": 0.000155447,
+          "elapsed_seconds": 47.2
+        }
+      ]
+    },
+    {
+      "partition": "oof_0",
+      "expert": "POD-TabM",
+      "total_epochs": 125,
+      "points": [
+        {
+          "epoch": 1,
+          "train_loss": 0.0000775139,
+          "elapsed_seconds": 0.2
+        },
+        {
+          "epoch": 40,
+          "train_loss": 0.0000730871,
+          "elapsed_seconds": 5.7
+        },
+        {
+          "epoch": 80,
+          "train_loss": 0.000065331,
+          "elapsed_seconds": 11.4
+        },
+        {
+          "epoch": 120,
+          "train_loss": 0.0000432646,
+          "elapsed_seconds": 17.1
+        },
+        {
+          "epoch": 125,
+          "train_loss": 0.0000429088,
+          "elapsed_seconds": 17.8
+        }
+      ]
+    },
+    {
+      "partition": "oof_1",
+      "expert": "FastNeuroCM",
+      "total_epochs": 320,
+      "points": [
+        {
+          "epoch": 1,
+          "train_loss": 0.074874,
+          "elapsed_seconds": 0.2
+        },
+        {
+          "epoch": 40,
+          "train_loss": 0.0019676,
+          "elapsed_seconds": 6
+        },
+        {
+          "epoch": 80,
+          "train_loss": 0.000800962,
+          "elapsed_seconds": 11.7
+        },
+        {
+          "epoch": 120,
+          "train_loss": 0.00059586,
+          "elapsed_seconds": 17.7
+        },
+        {
+          "epoch": 160,
+          "train_loss": 0.000414166,
+          "elapsed_seconds": 23.6
+        },
+        {
+          "epoch": 200,
+          "train_loss": 0.00026778,
+          "elapsed_seconds": 29.7
+        },
+        {
+          "epoch": 240,
+          "train_loss": 0.000207458,
+          "elapsed_seconds": 35.8
+        },
+        {
+          "epoch": 280,
+          "train_loss": 0.000171972,
+          "elapsed_seconds": 41.8
+        },
+        {
+          "epoch": 320,
+          "train_loss": 0.00015697,
+          "elapsed_seconds": 47.5
+        }
+      ]
+    },
+    {
+      "partition": "oof_1",
+      "expert": "POD-TabM",
+      "total_epochs": 125,
+      "points": [
+        {
+          "epoch": 1,
+          "train_loss": 0.0000783995,
+          "elapsed_seconds": 0.1
+        },
+        {
+          "epoch": 40,
+          "train_loss": 0.0000738275,
+          "elapsed_seconds": 5.7
+        },
+        {
+          "epoch": 80,
+          "train_loss": 0.0000681815,
+          "elapsed_seconds": 11.4
+        },
+        {
+          "epoch": 120,
+          "train_loss": 0.000049909,
+          "elapsed_seconds": 17.1
+        },
+        {
+          "epoch": 125,
+          "train_loss": 0.0000495343,
+          "elapsed_seconds": 17.8
+        }
+      ]
+    },
+    {
+      "partition": "oof_2",
+      "expert": "FastNeuroCM",
+      "total_epochs": 320,
+      "points": [
+        {
+          "epoch": 1,
+          "train_loss": 0.0746001,
+          "elapsed_seconds": 0.2
+        },
+        {
+          "epoch": 40,
+          "train_loss": 0.00139532,
+          "elapsed_seconds": 6
+        },
+        {
+          "epoch": 80,
+          "train_loss": 0.00072029,
+          "elapsed_seconds": 12.1
+        },
+        {
+          "epoch": 120,
+          "train_loss": 0.000570756,
+          "elapsed_seconds": 18
+        },
+        {
+          "epoch": 160,
+          "train_loss": 0.000397395,
+          "elapsed_seconds": 23.7
+        },
+        {
+          "epoch": 200,
+          "train_loss": 0.000264864,
+          "elapsed_seconds": 29.3
+        },
+        {
+          "epoch": 240,
+          "train_loss": 0.000208303,
+          "elapsed_seconds": 35
+        },
+        {
+          "epoch": 280,
+          "train_loss": 0.000168339,
+          "elapsed_seconds": 40.7
+        },
+        {
+          "epoch": 320,
+          "train_loss": 0.000155813,
+          "elapsed_seconds": 46.7
+        }
+      ]
+    },
+    {
+      "partition": "oof_2",
+      "expert": "POD-TabM",
+      "total_epochs": 125,
+      "points": [
+        {
+          "epoch": 1,
+          "train_loss": 0.0000779666,
+          "elapsed_seconds": 0.1
+        },
+        {
+          "epoch": 40,
+          "train_loss": 0.0000734223,
+          "elapsed_seconds": 5.7
+        },
+        {
+          "epoch": 80,
+          "train_loss": 0.000068591,
+          "elapsed_seconds": 11.4
+        },
+        {
+          "epoch": 120,
+          "train_loss": 0.0000515903,
+          "elapsed_seconds": 17.1
+        },
+        {
+          "epoch": 125,
+          "train_loss": 0.0000512249,
+          "elapsed_seconds": 17.8
+        }
+      ]
+    },
+    {
+      "partition": "refit",
+      "expert": "FastNeuroCM",
+      "total_epochs": 320,
+      "points": [
+        {
+          "epoch": 1,
+          "train_loss": 0.0542751,
+          "elapsed_seconds": 0.2
+        },
+        {
+          "epoch": 40,
+          "train_loss": 0.00141469,
+          "elapsed_seconds": 8.9
+        },
+        {
+          "epoch": 80,
+          "train_loss": 0.000844377,
+          "elapsed_seconds": 17.8
+        },
+        {
+          "epoch": 120,
+          "train_loss": 0.000527523,
+          "elapsed_seconds": 26.7
+        },
+        {
+          "epoch": 160,
+          "train_loss": 0.000351026,
+          "elapsed_seconds": 35.5
+        },
+        {
+          "epoch": 200,
+          "train_loss": 0.000280632,
+          "elapsed_seconds": 44.2
+        },
+        {
+          "epoch": 240,
+          "train_loss": 0.000206809,
+          "elapsed_seconds": 53.1
+        },
+        {
+          "epoch": 280,
+          "train_loss": 0.000176549,
+          "elapsed_seconds": 62.1
+        },
+        {
+          "epoch": 320,
+          "train_loss": 0.000164482,
+          "elapsed_seconds": 71.1
+        }
+      ]
+    },
+    {
+      "partition": "refit",
+      "expert": "POD-TabM",
+      "total_epochs": 125,
+      "points": [
+        {
+          "epoch": 1,
+          "train_loss": 0.0000831078,
+          "elapsed_seconds": 0.2
+        },
+        {
+          "epoch": 40,
+          "train_loss": 0.000079117,
+          "elapsed_seconds": 8.6
+        },
+        {
+          "epoch": 80,
+          "train_loss": 0.0000551252,
+          "elapsed_seconds": 17.1
+        },
+        {
+          "epoch": 120,
+          "train_loss": 0.0000295938,
+          "elapsed_seconds": 25.7
+        },
+        {
+          "epoch": 125,
+          "train_loss": 0.0000294245,
+          "elapsed_seconds": 26.8
+        }
+      ]
+    }
+  ]
+}

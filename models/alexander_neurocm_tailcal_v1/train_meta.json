@@ -32,6 +32,15 @@
     "expert_optimization_seconds": 292.7,
     "training_time_scope": "Logged expert optimization stages",
     "neural_calibration_parameters": 10032,
+    "training_history": {
+      "curve_source_model_id": "server_neurocm_pod_tabm_v1",
+      "curve_scope": "Training of the frozen FastNeuroCM/POD-TabM checkpoint",
+      "curve_split": "fold_0 val",
+      "curve_epochs": 690,
+      "expert_loss_history": "expert_training_history.json",
+      "expert_loss_points": 56,
+      "calibration_final_metrics": "prototype_metrics.json"
+    },
     "correction_frequency_hz": [
       12680000000.0,
       12780000000.0
