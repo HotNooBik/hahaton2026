@@ -244,3 +244,9 @@ models/**/*.npy
 models/**/*.h5
 models/**/*.bin
 
+# Frontend (Vite + React + TS)
+frontend/node_modules/
+frontend/dist/
+frontend/.env.local
+
+

@@ -1,0 +1,53 @@
+/** Ошибка HTTP-запроса к бэкенду; `message` берётся из поля `detail` FastAPI, если оно есть. */
+export class ApiError extends Error {
+  readonly status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+  }
+}
+
+interface RequestOptions {
+  method?: 'GET' | 'POST';
+  body?: unknown;
+  signal?: AbortSignal;
+}
+
+async function extractErrorMessage(resp: Response): Promise<string> {
+  try {
+    const payload: unknown = await resp.json();
+    if (payload && typeof payload === 'object' && 'detail' in payload) {
+      const detail = (payload as { detail: unknown }).detail;
+      return typeof detail === 'string' ? detail : JSON.stringify(detail);
+    }
+  } catch {
+    // Тело не JSON — используем статус.
+  }
+  return `HTTP ${resp.status} ${resp.statusText}`.trim();
+}
+
+/** Тонкая обёртка над fetch: JSON in/out, единый тип ошибки, поддержка AbortSignal. */
+export async function requestJson<T>(url: string, { method = 'GET', body, signal }: RequestOptions = {}): Promise<T> {
+  const resp = await fetch(url, {
+    method,
+    signal,
+    headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  if (!resp.ok) {
+    throw new ApiError(resp.status, await extractErrorMessage(resp));
+  }
+  return (await resp.json()) as T;
+}
+
+/** Собирает query-string, пропуская пустые значения. */
+export function buildQuery(params: Record<string, string | number | null | undefined>): string {
+  const qs = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== null && value !== undefined && value !== '') qs.set(key, String(value));
+  }
+  const str = qs.toString();
+  return str ? `?${str}` : '';
+}

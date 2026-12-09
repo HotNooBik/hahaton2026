@@ -44,3 +44,23 @@ services:
       retries: 3
       start_period: 30s
     restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      target: dev
+    container_name: hahaton2026-frontend
+    ports:
+      - "${FRONTEND_HOST:-127.0.0.1}:${FRONTEND_PORT:-5173}:5173"
+    environment:
+      VITE_API_PROXY_TARGET: http://web:8000
+      VITE_USE_POLLING: "${VITE_USE_POLLING:-true}"
+    volumes:
+      - ./frontend:/app
+      - /app/node_modules
+    depends_on:
+      web:
+        condition: service_started
+    command: ["npm", "run", "dev", "--", "--host", "0.0.0.0", "--port", "5173"]
+    restart: unless-stopped

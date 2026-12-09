@@ -8,7 +8,8 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import HTMLResponse
+from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 import numpy as np
@@ -17,6 +18,7 @@ from app.config import (
     ALLOW_TEST_EVAL,
     ARTIFACTS_DIR,
     FOLD0_DIR,
+    FRONTEND_DIST_DIR,
     MODELS_DIR,
     STATIC_DIR,
     TEMPLATES_DIR,
@@ -106,10 +108,13 @@ app = FastAPI(
     version="2.0.0",
     lifespan=lifespan,
 )
+app.add_middleware(GZipMiddleware, minimum_size=1000)
 
 STATIC_DIR.mkdir(parents=True, exist_ok=True)
 TEMPLATES_DIR.mkdir(parents=True, exist_ok=True)
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+if (FRONTEND_DIST_DIR / "assets").is_dir():
+    app.mount("/assets", StaticFiles(directory=FRONTEND_DIST_DIR / "assets"), name="spa-assets")
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 
 
@@ -142,8 +147,19 @@ def health(request: Request) -> dict[str, object]:
     }
 
 
+@app.get("/favicon.svg", include_in_schema=False)
+def favicon() -> FileResponse:
+    icon_path = FRONTEND_DIST_DIR / "favicon.svg"
+    if not icon_path.is_file():
+        raise HTTPException(status_code=404, detail="favicon.svg not found")
+    return FileResponse(icon_path, media_type="image/svg+xml")
+
+
 @app.get("/", response_class=HTMLResponse, include_in_schema=False)
-def simulator_page(request: Request) -> HTMLResponse:
+def simulator_page(request: Request) -> Response:
+    spa_index = FRONTEND_DIST_DIR / "index.html"
+    if spa_index.is_file():
+        return FileResponse(spa_index)
     registry: ModelRegistry = request.app.state.registry
     registry.sync()
     best_id = registry.get_best_model_id()
@@ -160,7 +176,10 @@ def simulator_page(request: Request) -> HTMLResponse:
 
 
 @app.get("/results", response_class=HTMLResponse, include_in_schema=False)
-def results_page(request: Request) -> HTMLResponse:
+def results_page(request: Request) -> Response:
+    spa_index = FRONTEND_DIST_DIR / "index.html"
+    if spa_index.is_file():
+        return FileResponse(spa_index)
     registry: ModelRegistry = request.app.state.registry
     registry.sync()
     best_id = registry.get_best_model_id()
