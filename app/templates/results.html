@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Результаты обучения и диагностика (Кейс 01 — ИФ СО РАН)</title>
-  <link rel="stylesheet" href="/static/styles.css" />
+  <link rel="stylesheet" href="/static/styles.css?v=2" />
   <script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>
 </head>
 <body>
@@ -87,7 +87,7 @@
         <summary style="cursor:pointer; font-weight:600; font-size:14px;">
           Карточка выбранной модели: архитектура, принятые решения и выводы (<code>MODEL_CARD.md</code>)
         </summary>
-        <pre id="modelCardText" class="mono" style="margin:10px 0 0; padding:12px; background:var(--bg-deep); border:1px solid var(--border); border-radius:8px; white-space:pre-wrap; font-size:12px; line-height:1.5; max-height:320px; overflow:auto;">—</pre>
+        <div id="modelCardBody" class="markdown-body">Загрузка карточки модели...</div>
       </details>
     </section>
 
@@ -252,6 +252,6 @@
     </section>
   </div>
 
-  <script src="/static/results.js"></script>
+  <script src="/static/results.js?v=3"></script>
 </body>
 </html>

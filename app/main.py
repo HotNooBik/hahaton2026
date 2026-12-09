@@ -114,8 +114,11 @@ templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 
 
 def _resolve_model_id(registry: ModelRegistry, model_id: str | None) -> str:
+    registry.sync()
     if model_id is None or not model_id.strip():
         return registry.get_best_model_id()
+    if not registry.has_model(model_id):
+        registry.sync(force=True)
     if not registry.has_model(model_id):
         raise HTTPException(status_code=404, detail=f"Модель '{model_id}' не найдена в реестре models/.")
     return model_id
@@ -124,6 +127,7 @@ def _resolve_model_id(registry: ModelRegistry, model_id: str | None) -> str:
 @app.get("/health", tags=["system"])
 def health(request: Request) -> dict[str, object]:
     registry: ModelRegistry = request.app.state.registry
+    registry.sync()
     best_id = registry.get_best_model_id()
     best_model = registry.get_model(best_id)
     return {
@@ -133,6 +137,7 @@ def health(request: Request) -> dict[str, object]:
         "arch": best_model.architecture,
         "device": best_model.device,
         "models_count": len(registry.list_models()),
+        "models_version": registry.version,
         "allow_test_eval": ALLOW_TEST_EVAL,
     }
 
@@ -140,6 +145,7 @@ def health(request: Request) -> dict[str, object]:
 @app.get("/", response_class=HTMLResponse, include_in_schema=False)
 def simulator_page(request: Request) -> HTMLResponse:
     registry: ModelRegistry = request.app.state.registry
+    registry.sync()
     best_id = registry.get_best_model_id()
     best_entry = registry.get_entry(best_id)
     return templates.TemplateResponse(
@@ -156,6 +162,7 @@ def simulator_page(request: Request) -> HTMLResponse:
 @app.get("/results", response_class=HTMLResponse, include_in_schema=False)
 def results_page(request: Request) -> HTMLResponse:
     registry: ModelRegistry = request.app.state.registry
+    registry.sync()
     best_id = registry.get_best_model_id()
     best_entry = registry.get_entry(best_id)
     return templates.TemplateResponse(
@@ -172,7 +179,9 @@ def results_page(request: Request) -> HTMLResponse:
 @app.get("/api/models", tags=["models"])
 def list_models(request: Request) -> dict[str, object]:
     registry: ModelRegistry = request.app.state.registry
+    registry.sync()
     return {
+        "version": registry.version,
         "best_model_id": registry.get_best_model_id(),
         "models": registry.list_models(),
     }
@@ -185,6 +194,7 @@ def reload_models(request: Request) -> dict[str, object]:
     best_id = registry.get_best_model_id() if models else None
     return {
         "status": "ok",
+        "version": registry.version,
         "count": len(models),
         "best_model_id": best_id,
         "models": models,
@@ -194,6 +204,7 @@ def reload_models(request: Request) -> dict[str, object]:
 @app.get("/api/config", tags=["case01"])
 def get_config(request: Request) -> dict[str, object]:
     registry: ModelRegistry = request.app.state.registry
+    registry.sync()
     best_id = registry.get_best_model_id()
     best_entry = registry.get_entry(best_id)
     return {
@@ -208,6 +219,7 @@ def get_config(request: Request) -> dict[str, object]:
         "f_ghz": request.app.state.f_ghz,
         "allow_test_eval": ALLOW_TEST_EVAL,
         "default_model_id": best_id,
+        "models_version": registry.version,
         "models": registry.list_models(),
         "model": {
             "id": best_id,
@@ -256,6 +268,7 @@ def get_training_summary(
         "selected_model_id": mid,
         "selected_model": selected_entry,
         "model_card_md": registry.get_model_card(mid),
+        "models_version": registry.version,
         "models": registry.list_models(),
         "svd_audit": request.app.state.svd_audit,
         "histories": histories,

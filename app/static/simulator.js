@@ -18,6 +18,9 @@
     camPitch: 0.46,
     camZoom: 1.0,
     three: null,
+    modelsVersion: null,
+    modelsVersionMap: {},
+    syncInFlight: false,
   };
 
   const els = {
@@ -791,6 +794,48 @@
     }
   }
 
+  function setModelsVersionState(version, models) {
+    state.modelsVersion = version || null;
+    const map = {};
+    for (const m of models || []) {
+      map[m.model_id] = m.version || null;
+    }
+    state.modelsVersionMap = map;
+  }
+
+  async function checkModelsUpdated() {
+    if (document.hidden || state.syncInFlight || !state.config) return;
+    state.syncInFlight = true;
+    try {
+      const resp = await fetch("/api/models");
+      if (!resp.ok) return;
+      const data = await resp.json();
+      if (!data.version || data.version === state.modelsVersion) return;
+
+      const models = data.models || [];
+      const prevSel = state.selectedModelId;
+      const prevCmp = state.compareModelId;
+      const selEntry = models.find((m) => m.model_id === prevSel);
+      const cmpEntry = prevCmp ? models.find((m) => m.model_id === prevCmp) : null;
+
+      const selChanged = !selEntry || (selEntry.version || null) !== (state.modelsVersionMap[prevSel] || null);
+      const cmpChanged = Boolean(prevCmp) && (!cmpEntry || (cmpEntry.version || null) !== (state.modelsVersionMap[prevCmp] || null));
+
+      state.config.models = models;
+      state.config.default_model_id = data.best_model_id;
+      setModelsVersionState(data.version, models);
+      populateModelSelectors(models, data.best_model_id);
+
+      if (selChanged || cmpChanged) {
+        await runPredict();
+      }
+    } catch (_) {
+      // Ignore transient network errors during background sync
+    } finally {
+      state.syncInFlight = false;
+    }
+  }
+
   async function init() {
     const resp = await fetch("/api/config");
     state.config = await resp.json();
@@ -798,6 +843,7 @@
     const urlParams = new URLSearchParams(window.location.search);
     const reqModel = urlParams.get("model_id");
     if (reqModel) state.selectedModelId = reqModel;
+    setModelsVersionState(state.config.models_version, state.config.models || []);
     populateModelSelectors(state.config.models || [], state.config.default_model_id);
     for (const meta of state.config.parameters) {
       state.base[meta.name] = meta.base_mm;
@@ -868,15 +914,28 @@
     });
 
     els.btnReloadModels.addEventListener("click", async () => {
-      const r = await fetch("/api/models/reload", { method: "POST" });
-      if (r.ok) {
-        const data = await r.json();
-        state.config.models = data.models;
-        state.config.default_model_id = data.best_model_id;
-        populateModelSelectors(data.models, data.best_model_id);
-        await runPredict();
+      const origText = els.btnReloadModels.textContent;
+      els.btnReloadModels.textContent = "↻ ...";
+      try {
+        const r = await fetch("/api/models/reload", { method: "POST" });
+        if (r.ok) {
+          const data = await r.json();
+          state.config.models = data.models;
+          state.config.default_model_id = data.best_model_id;
+          setModelsVersionState(data.version, data.models);
+          populateModelSelectors(data.models, data.best_model_id);
+          await runPredict();
+        }
+      } finally {
+        els.btnReloadModels.textContent = origText;
       }
     });
+
+    setInterval(checkModelsUpdated, 5000);
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) checkModelsUpdated();
+    });
+    window.addEventListener("focus", checkModelsUpdated);
 
     els.chkXray.addEventListener("change", (e) => {
       state.xray = e.target.checked;

@@ -3,11 +3,17 @@
 from __future__ import annotations
 
 from collections import OrderedDict
+import hashlib
+import importlib
 import importlib.util
 import json
+import logging
+import os
 from pathlib import Path
 import re
 import sys
+import threading
+import time
 import types
 
 import numpy as np
@@ -18,10 +24,71 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from src.model_interface import BaseSurrogateModel  # noqa: E402
 
+logger = logging.getLogger(__name__)
+
 
 def _safe_pkg_name(model_id: str) -> str:
     cleaned = re.sub(r"[^a-zA-Z0-9_]", "_", model_id)
     return f"hackathon_models.{cleaned}"
+
+
+def _evict_model_modules(model_id: str) -> None:
+    pkg_name = _safe_pkg_name(model_id)
+    for key in list(sys.modules.keys()):
+        if key == pkg_name or key.startswith(f"{pkg_name}."):
+            del sys.modules[key]
+
+
+def _safe_read_json(path: Path) -> dict | None:
+    if not path.exists():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    except (OSError, json.JSONDecodeError, ValueError) as exc:
+        logger.warning("Failed to parse JSON %s (maybe mid-write): %s", path, exc)
+        return None
+
+
+def _compute_dir_fingerprint(model_dir: Path) -> tuple[tuple[str, int, int], ...]:
+    """Return sorted (rel_path, mtime_ns, size) across model_dir and 1 level of subdirs."""
+    items: list[tuple[str, int, int]] = []
+    try:
+        entries = list(os.scandir(model_dir))
+    except OSError:
+        return ()
+
+    for entry in entries:
+        if entry.name.startswith(".") or entry.name == "__pycache__" or entry.name.endswith(".pyc"):
+            continue
+        try:
+            if entry.is_file(follow_symlinks=True):
+                st = entry.stat(follow_symlinks=True)
+                items.append((entry.name, st.st_mtime_ns, st.st_size))
+            elif entry.is_dir(follow_symlinks=True):
+                try:
+                    sub_entries = list(os.scandir(entry.path))
+                except OSError:
+                    continue
+                for sub_entry in sub_entries:
+                    if sub_entry.name.startswith(".") or sub_entry.name == "__pycache__" or sub_entry.name.endswith(".pyc"):
+                        continue
+                    try:
+                        if sub_entry.is_file(follow_symlinks=True):
+                            st = sub_entry.stat(follow_symlinks=True)
+                            items.append((f"{entry.name}/{sub_entry.name}", st.st_mtime_ns, st.st_size))
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+
+    items.sort()
+    return tuple(items)
+
+
+def _short_hash(obj: object) -> str:
+    payload = repr(obj).encode("utf-8", errors="replace")
+    return hashlib.sha1(payload).hexdigest()[:12]
 
 
 def load_model_from_dir(model_dir: Path, device: str = "auto") -> BaseSurrogateModel:
@@ -31,8 +98,7 @@ def load_model_from_dir(model_dir: Path, device: str = "auto") -> BaseSurrogateM
     if not model_py.exists():
         raise FileNotFoundError(f"model.py not found in {model_dir}")
 
-    meta_path = model_dir / "train_meta.json"
-    meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.exists() else {}
+    meta = _safe_read_json(model_dir / "train_meta.json") or {}
     model_id = str(meta.get("model_id", model_dir.name))
 
     parent_pkg = "hackathon_models"
@@ -42,16 +108,15 @@ def load_model_from_dir(model_dir: Path, device: str = "auto") -> BaseSurrogateM
         sys.modules[parent_pkg] = root_mod
 
     pkg_name = _safe_pkg_name(model_id)
+    _evict_model_modules(model_id)
+
     pkg_mod = types.ModuleType(pkg_name)
     pkg_mod.__path__ = [str(model_dir)]
     sys.modules[pkg_name] = pkg_mod
 
-    full_mod_name = f"{pkg_name}.model"
-    # Remove cached sub-modules from previous reload of same model_id
-    for key in list(sys.modules.keys()):
-        if key == full_mod_name or key.startswith(f"{pkg_name}."):
-            del sys.modules[key]
+    importlib.invalidate_caches()
 
+    full_mod_name = f"{pkg_name}.model"
     spec = importlib.util.spec_from_file_location(
         full_mod_name,
         model_py,
@@ -83,168 +148,297 @@ def load_model_from_dir(model_dir: Path, device: str = "auto") -> BaseSurrogateM
 
 
 class ModelRegistry:
-    """Scans models/*/, maintains leaderboard metadata, and caches loaded model instances."""
+    """Scans models/*/, auto-syncs changes, maintains leaderboard metadata, and caches models."""
 
     def __init__(
         self,
         models_dir: Path | str = PROJECT_ROOT / "models",
         max_loaded: int = 4,
         max_pred_cache: int = 3,
+        min_scan_interval_sec: float = 0.5,
     ) -> None:
         self.models_dir = Path(models_dir)
         if not self.models_dir.is_absolute():
             self.models_dir = PROJECT_ROOT / self.models_dir
         self.max_loaded = max_loaded
         self.max_pred_cache = max_pred_cache
+        self.min_scan_interval_sec = float(min_scan_interval_sec)
+
+        self._lock = threading.RLock()
+        self._dir_fingerprints: dict[str, tuple[tuple[str, int, int], ...]] = {}
+        self._parsed_by_dir: dict[str, dict] = {}
         self._entries: dict[str, dict] = {}
         self._loaded: OrderedDict[str, BaseSurrogateModel] = OrderedDict()
         self._val_preds: OrderedDict[str, np.ndarray] = OrderedDict()
-        self.reload()
+        self._last_scan_ts: float = 0.0
+        self._version: str = ""
+        self.sync(force=True)
+
+    @property
+    def version(self) -> str:
+        with self._lock:
+            return self._version
+
+    @staticmethod
+    def _parse_model_dir(sub: Path, fp: tuple[tuple[str, int, int], ...]) -> dict:
+        meta = _safe_read_json(sub / "train_meta.json") or {}
+        diag = _safe_read_json(sub / "eval_diagnostics.json")
+        hist_path = sub / "history.json"
+        preds_path = sub / "val_predictions.npz"
+
+        model_id = str(meta.get("model_id", sub.name))
+
+        val_r2 = None
+        val_mag_mae = None
+        has_valid_diag = False
+        if diag is not None and "val_r2" in diag and "val_magnitude_mae" in diag:
+            try:
+                val_r2 = float(diag["val_r2"])
+                val_mag_mae = float(diag["val_magnitude_mae"])
+                has_valid_diag = True
+            except (TypeError, ValueError):
+                has_valid_diag = False
+                val_r2 = None
+                val_mag_mae = None
+
+        phys = diag.get("physics_checks", {}) if has_valid_diag and diag else {}
+        verdict = (
+            diag.get("verdict", {})
+            if has_valid_diag and diag
+            else {"status": "PENDING", "reason": "Не пройдена оценка evaluate_model.py"}
+        )
+        benchmarks = diag.get("inference_benchmarks", {}) if has_valid_diag and diag else {}
+
+        return {
+            "model_id": model_id,
+            "dir_name": sub.name,
+            "model_dir": str(sub),
+            "version": _short_hash(fp),
+            "display_name": str(meta.get("display_name", model_id)),
+            "author": str(meta.get("author", "unknown")),
+            "model_type": str(meta.get("model_type", "neural")),
+            "architecture": str(meta.get("architecture", "custom")),
+            "description": str(meta.get("description", "")),
+            "fold": str(meta.get("fold", "fold_0")),
+            "seed": meta.get("seed", 42),
+            "n_params": meta.get("n_params"),
+            "train_time_sec": meta.get("train_time_sec"),
+            "created_at": meta.get("created_at"),
+            "hardware": meta.get("hardware", {}),
+            "extra": meta.get("extra", {}),
+            "is_evaluated": has_valid_diag and preds_path.exists(),
+            "has_history": hist_path.exists(),
+            "has_model_card": (sub / "MODEL_CARD.md").exists(),
+            "val_r2": val_r2,
+            "val_magnitude_mae": val_mag_mae,
+            "sse_median": phys.get("sse_median"),
+            "sse_p95": phys.get("sse_p95"),
+            "sse_max": phys.get("sse_max"),
+            "max_sigma_max": phys.get("max_sigma_max_pred"),
+            "passband_edge_median_mhz": phys.get("passband_edge_median_mhz"),
+            "tz_median_mismatch_mhz": phys.get("tz_median_mismatch_mhz"),
+            "verdict": verdict,
+            "inference_benchmarks": benchmarks,
+            "is_best": False,
+        }
+
+    def sync(self, force: bool = False) -> bool:
+        """Incrementally rescan models/ if min_scan_interval_sec elapsed or force=True.
+
+        Returns True if the registry state changed (models added/updated/removed or forced).
+        """
+        with self._lock:
+            now = time.monotonic()
+            if not force and self._last_scan_ts > 0.0 and (now - self._last_scan_ts) < self.min_scan_interval_sec:
+                return False
+
+            if not self.models_dir.exists():
+                had_entries = bool(self._entries or self._dir_fingerprints)
+                self._entries.clear()
+                self._loaded.clear()
+                self._val_preds.clear()
+                self._dir_fingerprints.clear()
+                self._parsed_by_dir.clear()
+                self._version = _short_hash(())
+                self._last_scan_ts = now
+                return had_entries or force
+
+            current_dirs: dict[str, Path] = {}
+            try:
+                subdirs = sorted(self.models_dir.iterdir())
+            except OSError:
+                return False
+
+            for sub in subdirs:
+                if not sub.is_dir() or sub.name.startswith("_") or sub.name.startswith("."):
+                    continue
+                if not (sub / "model.py").is_file():
+                    continue
+                current_dirs[sub.name] = sub
+
+            new_fingerprints: dict[str, tuple[tuple[str, int, int], ...]] = {
+                dir_name: _compute_dir_fingerprint(sub)
+                for dir_name, sub in current_dirs.items()
+            }
+
+            if not force and new_fingerprints == self._dir_fingerprints:
+                self._last_scan_ts = now
+                return False
+
+            old_names = set(self._dir_fingerprints.keys())
+            new_names = set(new_fingerprints.keys())
+            removed_dirs = old_names - new_names
+            added_dirs = new_names - old_names
+            changed_dirs = {
+                name
+                for name in (old_names & new_names)
+                if new_fingerprints[name] != self._dir_fingerprints[name]
+            }
+
+            evict_dirs = old_names if force else (removed_dirs | changed_dirs)
+            for dir_name in evict_dirs:
+                old_entry = self._parsed_by_dir.get(dir_name)
+                if old_entry is not None:
+                    old_mid = old_entry["model_id"]
+                    self._loaded.pop(old_mid, None)
+                    self._val_preds.pop(old_mid, None)
+                    _evict_model_modules(old_mid)
+                if dir_name in removed_dirs:
+                    self._parsed_by_dir.pop(dir_name, None)
+
+            parse_targets = new_names if force else (added_dirs | changed_dirs)
+            for dir_name in sorted(parse_targets):
+                self._parsed_by_dir[dir_name] = self._parse_model_dir(
+                    current_dirs[dir_name],
+                    new_fingerprints[dir_name],
+                )
+
+            raw_entries = [dict(self._parsed_by_dir[name]) for name in sorted(new_names)]
+            for item in raw_entries:
+                item["is_best"] = False
+
+            raw_entries.sort(
+                key=lambda e: (
+                    1 if e["is_evaluated"] and e["val_r2"] is not None else 0,
+                    e["val_r2"] if e["val_r2"] is not None else -1e9,
+                ),
+                reverse=True,
+            )
+            for item in raw_entries:
+                if item["is_evaluated"]:
+                    item["is_best"] = True
+                    break
+
+            self._entries = {item["model_id"]: item for item in raw_entries}
+            self._dir_fingerprints = new_fingerprints
+            self._version = _short_hash(sorted(new_fingerprints.items()))
+            self._last_scan_ts = time.monotonic()
+
+            if added_dirs or changed_dirs or removed_dirs:
+                logger.info(
+                    "ModelRegistry synced (version=%s): added=%s changed=%s removed=%s total=%d",
+                    self._version,
+                    sorted(added_dirs),
+                    sorted(changed_dirs),
+                    sorted(removed_dirs),
+                    len(self._entries),
+                )
+            return True
 
     def reload(self) -> list[dict]:
-        """Rescan models/ directory and clear cached instances."""
-        self._entries.clear()
-        self._loaded.clear()
-        self._val_preds.clear()
-
-        if not self.models_dir.exists():
-            return []
-
-        raw_entries: list[dict] = []
-        for sub in sorted(self.models_dir.iterdir()):
-            if not sub.is_dir() or sub.name.startswith("_") or sub.name.startswith("."):
-                continue
-            if not (sub / "model.py").exists():
-                continue
-
-            meta_path = sub / "train_meta.json"
-            diag_path = sub / "eval_diagnostics.json"
-            hist_path = sub / "history.json"
-            preds_path = sub / "val_predictions.npz"
-
-            meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.exists() else {}
-            diag = json.loads(diag_path.read_text(encoding="utf-8")) if diag_path.exists() else None
-
-            model_id = str(meta.get("model_id", sub.name))
-            phys = diag.get("physics_checks", {}) if diag else {}
-            verdict = diag.get("verdict", {}) if diag else {"status": "PENDING", "reason": "Не пройдена оценка evaluate_model.py"}
-            benchmarks = diag.get("inference_benchmarks", {}) if diag else {}
-
-            entry = {
-                "model_id": model_id,
-                "dir_name": sub.name,
-                "model_dir": str(sub),
-                "display_name": str(meta.get("display_name", model_id)),
-                "author": str(meta.get("author", "unknown")),
-                "model_type": str(meta.get("model_type", "neural")),
-                "architecture": str(meta.get("architecture", "custom")),
-                "description": str(meta.get("description", "")),
-                "fold": str(meta.get("fold", "fold_0")),
-                "seed": meta.get("seed", 42),
-                "n_params": meta.get("n_params"),
-                "train_time_sec": meta.get("train_time_sec"),
-                "created_at": meta.get("created_at"),
-                "hardware": meta.get("hardware", {}),
-                "extra": meta.get("extra", {}),
-                "is_evaluated": diag is not None and preds_path.exists(),
-                "has_history": hist_path.exists(),
-                "has_model_card": (sub / "MODEL_CARD.md").exists(),
-                "val_r2": None if diag is None else float(diag["val_r2"]),
-                "val_magnitude_mae": None if diag is None else float(diag["val_magnitude_mae"]),
-                "sse_median": phys.get("sse_median"),
-                "sse_p95": phys.get("sse_p95"),
-                "sse_max": phys.get("sse_max"),
-                "max_sigma_max": phys.get("max_sigma_max_pred"),
-                "passband_edge_median_mhz": phys.get("passband_edge_median_mhz"),
-                "tz_median_mismatch_mhz": phys.get("tz_median_mismatch_mhz"),
-                "verdict": verdict,
-                "inference_benchmarks": benchmarks,
-                "is_best": False,
-            }
-            raw_entries.append(entry)
-
-        # Sort evaluated models first by descending val_r2
-        raw_entries.sort(
-            key=lambda e: (1 if e["is_evaluated"] and e["val_r2"] is not None else 0, e["val_r2"] if e["val_r2"] is not None else -1e9),
-            reverse=True,
-        )
-        for item in raw_entries:
-            if item["is_evaluated"]:
-                item["is_best"] = True
-                break
-
-        for item in raw_entries:
-            self._entries[item["model_id"]] = item
-        return self.list_models()
+        """Force full rescan of models/ directory and clear cached instances."""
+        with self._lock:
+            self.sync(force=True)
+            return self.list_models()
 
     def list_models(self) -> list[dict]:
-        return [dict(v) for v in self._entries.values()]
+        with self._lock:
+            return [dict(v) for v in self._entries.values()]
 
     def has_model(self, model_id: str) -> bool:
-        return model_id in self._entries
+        with self._lock:
+            return model_id in self._entries
 
     def get_entry(self, model_id: str) -> dict:
-        if model_id not in self._entries:
-            raise KeyError(f"Unknown model_id: {model_id}")
-        return self._entries[model_id]
+        with self._lock:
+            if model_id not in self._entries:
+                raise KeyError(f"Unknown model_id: {model_id}")
+            return dict(self._entries[model_id])
 
     def get_best_model_id(self) -> str:
-        if not self._entries:
-            raise RuntimeError(f"No models found in {self.models_dir}")
-        for mid, entry in self._entries.items():
-            if entry["is_best"]:
-                return mid
-        return next(iter(self._entries))
+        with self._lock:
+            if not self._entries:
+                raise RuntimeError(f"No models found in {self.models_dir}")
+            for mid, entry in self._entries.items():
+                if entry["is_best"]:
+                    return mid
+            return next(iter(self._entries))
 
     def get_model(self, model_id: str | None = None, device: str = "auto") -> BaseSurrogateModel:
-        mid = model_id or self.get_best_model_id()
-        entry = self.get_entry(mid)
-        if mid in self._loaded:
-            self._loaded.move_to_end(mid)
-            return self._loaded[mid]
+        with self._lock:
+            mid = model_id or self.get_best_model_id()
+            entry = self.get_entry(mid)
+            if mid in self._loaded:
+                self._loaded.move_to_end(mid)
+                return self._loaded[mid]
 
-        model = load_model_from_dir(Path(entry["model_dir"]), device=device)
-        self._loaded[mid] = model
-        while len(self._loaded) > self.max_loaded:
-            self._loaded.popitem(last=False)
-        return model
+            model = load_model_from_dir(Path(entry["model_dir"]), device=device)
+            self._loaded[mid] = model
+            while len(self._loaded) > self.max_loaded:
+                self._loaded.popitem(last=False)
+            return model
 
     def get_diagnostics(self, model_id: str | None = None) -> dict:
-        mid = model_id or self.get_best_model_id()
-        entry = self.get_entry(mid)
-        diag_path = Path(entry["model_dir"]) / "eval_diagnostics.json"
-        if not diag_path.exists():
-            raise FileNotFoundError(f"eval_diagnostics.json missing for model '{mid}'. Run src/evaluate_model.py.")
-        return json.loads(diag_path.read_text(encoding="utf-8"))
+        with self._lock:
+            mid = model_id or self.get_best_model_id()
+            entry = self.get_entry(mid)
+            diag_path = Path(entry["model_dir"]) / "eval_diagnostics.json"
+            if not diag_path.exists():
+                raise FileNotFoundError(f"eval_diagnostics.json missing for model '{mid}'. Run src/evaluate_model.py.")
+            diag = _safe_read_json(diag_path)
+            if diag is None:
+                raise FileNotFoundError(f"eval_diagnostics.json unreadable for model '{mid}'.")
+            return diag
 
     def get_history(self, model_id: str | None = None) -> list[dict] | None:
-        mid = model_id or self.get_best_model_id()
-        entry = self.get_entry(mid)
-        hist_path = Path(entry["model_dir"]) / "history.json"
-        if not hist_path.exists():
-            return None
-        return json.loads(hist_path.read_text(encoding="utf-8"))
+        with self._lock:
+            mid = model_id or self.get_best_model_id()
+            entry = self.get_entry(mid)
+            hist_path = Path(entry["model_dir"]) / "history.json"
+            if not hist_path.exists():
+                return None
+            try:
+                data = json.loads(hist_path.read_text(encoding="utf-8"))
+                return data if isinstance(data, list) else None
+            except (OSError, json.JSONDecodeError, ValueError) as exc:
+                logger.warning("Failed to parse history.json for '%s': %s", mid, exc)
+                return None
 
     def get_model_card(self, model_id: str | None = None) -> str | None:
-        mid = model_id or self.get_best_model_id()
-        entry = self.get_entry(mid)
-        card_path = Path(entry["model_dir"]) / "MODEL_CARD.md"
-        if not card_path.exists():
-            return None
-        return card_path.read_text(encoding="utf-8")
+        with self._lock:
+            mid = model_id or self.get_best_model_id()
+            entry = self.get_entry(mid)
+            card_path = Path(entry["model_dir"]) / "MODEL_CARD.md"
+            if not card_path.exists():
+                return None
+            try:
+                return card_path.read_text(encoding="utf-8")
+            except OSError:
+                return None
 
     def get_val_predictions(self, model_id: str | None = None) -> np.ndarray:
-        mid = model_id or self.get_best_model_id()
-        entry = self.get_entry(mid)
-        if mid in self._val_preds:
-            self._val_preds.move_to_end(mid)
-            return self._val_preds[mid]
-        preds_path = Path(entry["model_dir"]) / "val_predictions.npz"
-        if not preds_path.exists():
-            raise FileNotFoundError(f"val_predictions.npz missing for model '{mid}'. Run src/evaluate_model.py.")
-        with np.load(preds_path) as vp:
-            s_pred = vp["S_pred"].copy()
-        self._val_preds[mid] = s_pred
-        while len(self._val_preds) > self.max_pred_cache:
-            self._val_preds.popitem(last=False)
-        return s_pred
+        with self._lock:
+            mid = model_id or self.get_best_model_id()
+            entry = self.get_entry(mid)
+            if mid in self._val_preds:
+                self._val_preds.move_to_end(mid)
+                return self._val_preds[mid]
+            preds_path = Path(entry["model_dir"]) / "val_predictions.npz"
+            if not preds_path.exists():
+                raise FileNotFoundError(f"val_predictions.npz missing for model '{mid}'. Run src/evaluate_model.py.")
+            with np.load(preds_path) as vp:
+                s_pred = vp["S_pred"].copy()
+            self._val_preds[mid] = s_pred
+            while len(self._val_preds) > self.max_pred_cache:
+                self._val_preds.popitem(last=False)
+            return s_pred

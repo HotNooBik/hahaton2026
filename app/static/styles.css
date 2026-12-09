@@ -545,3 +545,149 @@ tr.selected-row {
   color: #fca5a5;
   font-size: 12.5px;
 }
+
+.markdown-body {
+  margin: 10px 0 0;
+  padding: 14px 18px;
+  background: var(--bg-deep);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  max-height: 420px;
+  overflow: auto;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--fg);
+}
+
+.markdown-body > :first-child {
+  margin-top: 0;
+}
+
+.markdown-body > :last-child {
+  margin-bottom: 0;
+}
+
+.markdown-body h1 {
+  font-size: 16px;
+  font-weight: 700;
+  margin: 4px 0 12px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border);
+  color: #f8fafc;
+}
+
+.markdown-body h2 {
+  font-size: 14px;
+  font-weight: 650;
+  margin: 16px 0 8px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid rgba(51, 65, 85, 0.7);
+  color: var(--s21);
+}
+
+.markdown-body h3,
+.markdown-body h4 {
+  font-size: 13px;
+  font-weight: 650;
+  margin: 12px 0 6px;
+  color: #f1f5f9;
+}
+
+.markdown-body p {
+  margin: 0 0 8px;
+}
+
+.markdown-body ul,
+.markdown-body ol {
+  margin: 4px 0 10px;
+  padding-left: 20px;
+}
+
+.markdown-body ul ul,
+.markdown-body ol ol,
+.markdown-body ul ol,
+.markdown-body ol ul {
+  margin: 4px 0 4px;
+}
+
+.markdown-body li {
+  margin: 3px 0;
+}
+
+.markdown-body strong {
+  color: #f8fafc;
+  font-weight: 650;
+}
+
+.markdown-body code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: #162238;
+  border: 1px solid rgba(56, 189, 248, 0.2);
+  color: #7dd3fc;
+}
+
+.markdown-body pre {
+  margin: 8px 0 10px;
+  padding: 10px 12px;
+  border-radius: 7px;
+  background: #060b16;
+  border: 1px solid var(--border);
+  overflow-x: auto;
+}
+
+.markdown-body pre code {
+  padding: 0;
+  background: transparent;
+  border: none;
+  color: #e2e8f0;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.markdown-body blockquote {
+  margin: 8px 0 10px;
+  padding: 6px 12px;
+  border-left: 3px solid var(--s21);
+  background: rgba(56, 189, 248, 0.06);
+  border-radius: 0 6px 6px 0;
+  color: #cbd5e1;
+}
+
+.markdown-body blockquote p:last-child {
+  margin-bottom: 0;
+}
+
+.markdown-body hr {
+  border: none;
+  border-top: 1px solid var(--border);
+  margin: 12px 0;
+}
+
+.markdown-body a {
+  color: var(--s21);
+  text-decoration: underline;
+}
+
+.markdown-body table {
+  width: auto;
+  min-width: 50%;
+  margin: 8px 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-size: 12px;
+}
+
+.markdown-body table th {
+  position: static;
+  background: #162238;
+  color: #f1f5f9;
+}
+
+.markdown-body table th,
+.markdown-body table td {
+  border: 1px solid var(--border);
+  padding: 5px 9px;
+}

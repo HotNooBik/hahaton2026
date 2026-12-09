@@ -1,0 +1,36 @@
+{
+  "model_id": "server_neurocm_pod_tabm_v1",
+  "display_name": "Fast Neuro-CM + Residual POD-TabM v1",
+  "author": "server_team",
+  "model_type": "hybrid",
+  "architecture": "Fast Neuro-CM (Schur+eigh) + Residual POD-TabM(k=32, r=120)",
+  "description": "Двухветвевая гибридная модель: дифференцируемая физическая матрица связи 12x12 (дополнение Шура + eigh, дисперсия волновода, квадратичные порты) + TabM-mini(k=32) с PLR(sigma=0.05) на 120 комплексных модах SVD 3D-невязки + проекция пассивности.",
+  "fold": "fold_0",
+  "seed": 42,
+  "train_time_sec": 498.057,
+  "n_params": 6675301,
+  "created_at": "2026-12-09T07:50:16+00:00",
+  "hardware": {
+    "hostname": "sandbox",
+    "os": "Linux-7.3.7-arch1-1-x86_64-with-glibc2.44",
+    "cpu_model": "Intel(R) Core(TM) i7-14700KF",
+    "cpu_cores": 28,
+    "ram_gb": 31.12,
+    "python_version": "3.14.10",
+    "numpy_version": "2.5.5",
+    "torch_version": "2.15.0+cu132",
+    "cuda_version": "13.2",
+    "gpu_name": "NVIDIA GeForce RTX 5060 Ti",
+    "gpu_vram_gb": 15.53
+  },
+  "extra": {
+    "stage1_val_r2": 0.999223204766753,
+    "stage1_val_mag_mae": 0.0017988690369595852,
+    "stage2_val_r2": 0.9992360080079198,
+    "stage2_val_mag_mae": 0.001683797648623105,
+    "final_val_r2": 0.999243434037901,
+    "final_val_mag_mae": 0.0015909019126762842,
+    "stage3_accepted": true,
+    "r_res": 120
+  }
+}

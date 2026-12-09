@@ -13,6 +13,9 @@
     selectedSampleId: null,
     selectedDetail: null,
     searchTimer: null,
+    modelsVersion: null,
+    modelsVersionMap: {},
+    syncInFlight: false,
   };
 
   const els = {
@@ -25,7 +28,7 @@
     kpiTimingGpu: document.getElementById("kpiTimingGpu"),
     kpiPhysics: document.getElementById("kpiPhysics"),
     selectedModelHw: document.getElementById("selectedModelHw"),
-    modelCardText: document.getElementById("modelCardText"),
+    modelCardBody: document.getElementById("modelCardBody"),
     btnReloadModels: document.getElementById("btnReloadModels"),
     svdSection: document.getElementById("svdSection"),
     svdSelectedBadge: document.getElementById("svdSelectedBadge"),
@@ -43,6 +46,192 @@
     detailParamsBody: document.getElementById("detailParamsBody"),
   };
 
+  function escapeHtml(str) {
+    return String(str)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function renderInline(rawText) {
+    const escaped = escapeHtml(rawText);
+    const codeSpans = [];
+    let s = escaped.replace(/`([^`]+)`/g, (_, code) => {
+      const idx = codeSpans.length;
+      codeSpans.push(`<code>${code}</code>`);
+      return `\u0000CODE${idx}\u0000`;
+    });
+
+    s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, label, url) => {
+      const cleanUrl = url.trim();
+      if (/^(https?:\/\/|\/)/i.test(cleanUrl)) {
+        return `<a href="${cleanUrl}" target="_blank" rel="noopener noreferrer">${label}</a>`;
+      }
+      return label;
+    });
+
+    s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+    s = s.replace(/~~([^~]+)~~/g, "<del>$1</del>");
+    s = s.replace(/(^|[\s(>])\*([^*\n]+)\*(?=$|[\s.,;:!?)]|<)/g, "$1<em>$2</em>");
+
+    s = s.replace(/\u0000CODE(\d+)\u0000/g, (_, idx) => codeSpans[Number(idx)] || "");
+    return s;
+  }
+
+  function isTableSeparator(line) {
+    const trimmed = line.trim().replace(/^\|/, "").replace(/\|$/, "");
+    const cells = trimmed.split("|").map((c) => c.trim());
+    return cells.length > 0 && cells.every((c) => /^:?-{3,}:?$/.test(c));
+  }
+
+  function splitTableRow(line) {
+    return line
+      .trim()
+      .replace(/^\|/, "")
+      .replace(/\|$/, "")
+      .split("|")
+      .map((c) => c.trim());
+  }
+
+  function renderMarkdown(md) {
+    if (!md || !String(md).trim()) {
+      return '<p class="muted">MODEL_CARD.md не найден для этой модели.</p>';
+    }
+
+    const lines = String(md).replace(/\r\n?/g, "\n").split("\n");
+    const out = [];
+    const listStack = []; // [{ tag: "ul"|"ol", indent: number }]
+    let i = 0;
+
+    function closeListsTo(targetIndent = -1) {
+      while (listStack.length > 0 && listStack[listStack.length - 1].indent >= targetIndent) {
+        const top = listStack.pop();
+        out.push(`</${top.tag}>`);
+      }
+    }
+
+    while (i < lines.length) {
+      const line = lines[i];
+      const trimmed = line.trim();
+
+      // Fenced code block ```
+      const fenceMatch = line.match(/^\s*```([a-zA-Z0-9_-]*)\s*$/);
+      if (fenceMatch) {
+        closeListsTo(-1);
+        const lang = fenceMatch[1] ? ` class="language-${escapeHtml(fenceMatch[1])}"` : "";
+        const codeLines = [];
+        i++;
+        while (i < lines.length && !/^\s*```\s*$/.test(lines[i])) {
+          codeLines.push(escapeHtml(lines[i]));
+          i++;
+        }
+        out.push(`<pre><code${lang}>${codeLines.join("\n")}</code></pre>`);
+        i++;
+        continue;
+      }
+
+      // Blank line
+      if (!trimmed) {
+        closeListsTo(-1);
+        i++;
+        continue;
+      }
+
+      // Horizontal rule
+      if (/^([-*_])(?:\s*\1){2,}\s*$/.test(trimmed)) {
+        closeListsTo(-1);
+        out.push("<hr />");
+        i++;
+        continue;
+      }
+
+      // Heading # .. ####
+      const headMatch = line.match(/^\s*(#{1,4})\s+(.+?)\s*#*$/);
+      if (headMatch) {
+        closeListsTo(-1);
+        const lvl = headMatch[1].length;
+        out.push(`<h${lvl}>${renderInline(headMatch[2])}</h${lvl}>`);
+        i++;
+        continue;
+      }
+
+      // GFM pipe table
+      if (line.includes("|") && i + 1 < lines.length && lines[i + 1].includes("|") && isTableSeparator(lines[i + 1])) {
+        closeListsTo(-1);
+        const headers = splitTableRow(line);
+        i += 2;
+        const rows = [];
+        while (i < lines.length && lines[i].trim().includes("|") && !/^\s*$/.test(lines[i])) {
+          rows.push(splitTableRow(lines[i]));
+          i++;
+        }
+        const thead = `<thead><tr>${headers.map((h) => `<th>${renderInline(h)}</th>`).join("")}</tr></thead>`;
+        const tbody = rows
+          .map((r) => `<tr>${headers.map((_, ci) => `<td>${renderInline(r[ci] ?? "")}</td>`).join("")}</tr>`)
+          .join("");
+        out.push(`<table>${thead}<tbody>${tbody}</tbody></table>`);
+        continue;
+      }
+
+      // Blockquote >
+      if (/^\s*>\s?/.test(line)) {
+        closeListsTo(-1);
+        const quoteLines = [];
+        while (i < lines.length && /^\s*>\s?/.test(lines[i])) {
+          quoteLines.push(lines[i].replace(/^\s*>\s?/, ""));
+          i++;
+        }
+        out.push(`<blockquote><p>${quoteLines.map((ql) => renderInline(ql)).join("<br />")}</p></blockquote>`);
+        continue;
+      }
+
+      // Lists (unordered & ordered with nesting)
+      const ulMatch = line.match(/^(\s*)[-*+]\s+(.*)$/);
+      const olMatch = !ulMatch ? line.match(/^(\s*)\d+\.\s+(.*)$/) : null;
+      if (ulMatch || olMatch) {
+        const match = ulMatch || olMatch;
+        const tag = ulMatch ? "ul" : "ol";
+        const indent = match[1].replace(/\t/g, "  ").length;
+        const content = match[2];
+
+        while (listStack.length > 0 && indent < listStack[listStack.length - 1].indent) {
+          out.push(`</${listStack.pop().tag}>`);
+        }
+        if (listStack.length === 0 || indent > listStack[listStack.length - 1].indent) {
+          listStack.push({ tag, indent });
+          out.push(`<${tag}>`);
+        } else if (listStack[listStack.length - 1].tag !== tag) {
+          out.push(`</${listStack.pop().tag}>`);
+          listStack.push({ tag, indent });
+          out.push(`<${tag}>`);
+        }
+        out.push(`<li>${renderInline(content)}</li>`);
+        i++;
+        continue;
+      }
+
+      // Paragraph (coalesce contiguous plain text lines)
+      closeListsTo(-1);
+      const paraLines = [trimmed];
+      i++;
+      while (
+        i < lines.length &&
+        lines[i].trim() &&
+        !/^\s*(#{1,4}\s+|[-*+]\s+|\d+\.\s+|>\s?|```)/.test(lines[i]) &&
+        !/^([-*_])(?:\s*\1){2,}\s*$/.test(lines[i].trim())
+      ) {
+        paraLines.push(lines[i].trim());
+        i++;
+      }
+      out.push(`<p>${paraLines.map((pl) => renderInline(pl)).join(" ")}</p>`);
+    }
+
+    closeListsTo(-1);
+    return out.join("\n");
+  }
+
   function showError(msg) {
     if (!msg) {
       els.resultsError.style.display = "none";
@@ -59,15 +248,32 @@
     return keys.length ? benches[keys[0]] : null;
   }
 
+  function setModelsVersionState(version, models) {
+    state.modelsVersion = version || null;
+    const map = {};
+    for (const m of models || []) {
+      map[m.model_id] = m.version || null;
+    }
+    state.modelsVersionMap = map;
+  }
+
   async function loadSummary(modelId = null) {
     const q = modelId ? `?model_id=${encodeURIComponent(modelId)}` : "";
-    const [sumResp, cfgResp] = await Promise.all([
+    let [sumResp, cfgResp] = await Promise.all([
       fetch(`/api/training-summary${q}`),
       fetch("/api/config"),
     ]);
+    if (sumResp.status === 404 && modelId) {
+      sumResp = await fetch("/api/training-summary");
+    }
+    if (!sumResp.ok) {
+      const err = await sumResp.json().catch(() => ({}));
+      throw new Error(err.detail || `HTTP ${sumResp.status}`);
+    }
     state.summary = await sumResp.json();
     state.config = await cfgResp.json();
     state.selectedModelId = state.summary.selected_model_id;
+    setModelsVersionState(state.summary.models_version, state.summary.models);
 
     const sel = state.summary.selected_model;
     const phys = state.summary.physics_checks || {};
@@ -88,8 +294,11 @@
 
     const hw = sel.hardware || {};
     els.selectedModelHw.textContent = `Активная модель: ${sel.model_id} | Обучена на: ${hw.gpu_name || "CPU"} / ${hw.cpu_model || "—"} (${hw.hostname || "—"})`;
-    if (els.modelCardText) {
-      els.modelCardText.textContent = state.summary.model_card_md || "MODEL_CARD.md не найден для этой модели.";
+    if (els.modelCardBody) {
+      const md = state.summary.model_card_md;
+      els.modelCardBody.innerHTML = md
+        ? renderMarkdown(md)
+        : '<p class="muted">MODEL_CARD.md не найден для этой модели.</p>';
     }
 
     // SVD table
@@ -423,6 +632,36 @@
     );
   }
 
+  async function checkModelsUpdated() {
+    if (document.hidden || state.syncInFlight) return;
+    state.syncInFlight = true;
+    try {
+      const resp = await fetch("/api/models");
+      if (!resp.ok) return;
+      const data = await resp.json();
+      if (!data.version || data.version === state.modelsVersion) return;
+
+      const models = data.models || [];
+      const found = models.find((m) => m.model_id === state.selectedModelId);
+      const prevVer = state.selectedModelId ? state.modelsVersionMap[state.selectedModelId] : null;
+
+      if (!found) {
+        state.selectedSampleId = null;
+        await loadSummary(null);
+        await loadSamples();
+      } else if ((found.version || null) !== prevVer) {
+        await loadSummary(state.selectedModelId);
+        await loadSamples();
+      } else {
+        await loadSummary(state.selectedModelId);
+      }
+    } catch (_) {
+      // Ignore transient network errors during background sync
+    } finally {
+      state.syncInFlight = false;
+    }
+  }
+
   async function init() {
     await loadSummary();
     await loadSamples();
@@ -479,13 +718,31 @@
 
     if (els.btnReloadModels) {
       els.btnReloadModels.addEventListener("click", async () => {
-        const r = await fetch("/api/models/reload", { method: "POST" });
-        if (r.ok) {
-          await loadSummary(state.selectedModelId);
-          await loadSamples();
+        const origText = els.btnReloadModels.textContent;
+        els.btnReloadModels.textContent = "↻ Обновление...";
+        try {
+          const r = await fetch("/api/models/reload", { method: "POST" });
+          if (r.ok) {
+            const data = await r.json();
+            const stillExists = (data.models || []).some((m) => m.model_id === state.selectedModelId);
+            await loadSummary(stillExists ? state.selectedModelId : null);
+            await loadSamples();
+          }
+          els.btnReloadModels.textContent = "↻ Обновлено";
+          setTimeout(() => {
+            els.btnReloadModels.textContent = origText;
+          }, 1200);
+        } catch (_) {
+          els.btnReloadModels.textContent = origText;
         }
       });
     }
+
+    setInterval(checkModelsUpdated, 5000);
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) checkModelsUpdated();
+    });
+    window.addEventListener("focus", checkModelsUpdated);
 
     els.sampleSearch.addEventListener("input", () => {
       if (state.searchTimer) clearTimeout(state.searchTimer);
