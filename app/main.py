@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager
 import json
 from pathlib import Path
+import struct
+import threading
 from typing import Literal
 
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 import numpy as np
@@ -19,14 +22,19 @@ from app.config import (
     ARTIFACTS_DIR,
     FOLD0_DIR,
     FRONTEND_DIST_DIR,
+    MAX_LOADED_MODELS,
+    MAX_PRED_CACHE,
     MODELS_DIR,
+    PREDICT_CACHE_MAX_MB,
+    PREDICT_CACHE_SIZE,
     STATIC_DIR,
     TEMPLATES_DIR,
 )
-from app.schemas import ParameterMeta, PredictRequest, PredictResponse
+from app.schemas import ParameterMeta, PredictRequest, PredictResponse, PredictSweepRequest
 from ml.reference import case01_reference as ref
 from src.inference import phase_deg_with_breaks, to_db_clipped
 from src.model_registry import ModelRegistry
+from src.prediction_cache import PredictionCache, make_params_key
 
 PARAMETER_METADATA_DEFS: dict[str, tuple[str, str, str]] = {
     "cavity_l1": ("Длина полости 1 (и 12)", "cavities", "Длины полостей (6)"),
@@ -71,10 +79,21 @@ def build_parameter_metas() -> list[dict]:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    registry = ModelRegistry(models_dir=MODELS_DIR)
+    registry = ModelRegistry(
+        models_dir=MODELS_DIR,
+        max_loaded=MAX_LOADED_MODELS,
+        max_pred_cache=MAX_PRED_CACHE,
+    )
     best_id = registry.get_best_model_id()
     best_model = registry.get_model(best_id)
     best_model.predict(ref.BASE_VALUES_MM)  # Warmup kernels once at startup
+    try:
+        registry.get_diagnostics(best_id)
+    except FileNotFoundError:
+        pass
+    for entry in registry.list_models():
+        if entry["has_history"]:
+            registry.get_history(entry["model_id"])
 
     svd_audit_path = FOLD0_DIR / "svd_audit.json"
     svd_audit = json.loads(svd_audit_path.read_text(encoding="utf-8")) if svd_audit_path.exists() else None
@@ -88,6 +107,11 @@ async def lifespan(app: FastAPI):
         val_filenames = [str(x) for x in ds["filenames"][val_idx]]
 
     app.state.registry = registry
+    app.state.predict_cache = PredictionCache(
+        max_entries=PREDICT_CACHE_SIZE,
+        max_bytes=PREDICT_CACHE_MAX_MB * 1024 * 1024,
+    )
+    app.state.http_sweep_cancel = None
     app.state.svd_audit = svd_audit
     app.state.param_metas = build_parameter_metas()
     app.state.f_hz = f_hz
@@ -108,7 +132,7 @@ app = FastAPI(
     version="2.0.0",
     lifespan=lifespan,
 )
-app.add_middleware(GZipMiddleware, minimum_size=1000)
+app.add_middleware(GZipMiddleware, minimum_size=1000, compresslevel=1)
 
 STATIC_DIR.mkdir(parents=True, exist_ok=True)
 TEMPLATES_DIR.mkdir(parents=True, exist_ok=True)
@@ -144,6 +168,7 @@ def health(request: Request) -> dict[str, object]:
         "models_count": len(registry.list_models()),
         "models_version": registry.version,
         "allow_test_eval": ALLOW_TEST_EVAL,
+        "predict_cache": request.app.state.predict_cache.stats(),
     }
 
 
@@ -209,6 +234,7 @@ def list_models(request: Request) -> dict[str, object]:
 @app.post("/api/models/reload", tags=["models"])
 def reload_models(request: Request) -> dict[str, object]:
     registry: ModelRegistry = request.app.state.registry
+    request.app.state.predict_cache.clear()
     models = registry.reload()
     best_id = registry.get_best_model_id() if models else None
     return {
@@ -217,6 +243,22 @@ def reload_models(request: Request) -> dict[str, object]:
         "count": len(models),
         "best_model_id": best_id,
         "models": models,
+    }
+
+
+@app.post("/api/models/{model_id}/warmup", tags=["models"])
+def warmup_model_endpoint(request: Request, model_id: str) -> dict[str, object]:
+    registry: ModelRegistry = request.app.state.registry
+    mid = _resolve_model_id(registry, model_id)
+    try:
+        resolved_id, was_loaded, elapsed_ms = registry.warmup_model(mid, ref.BASE_VALUES_MM)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Ошибка прогрева модели '{mid}': {exc}") from exc
+    return {
+        "status": "ok",
+        "model_id": resolved_id,
+        "already_loaded": was_loaded,
+        "warmup_ms": round(elapsed_ms, 2),
     }
 
 
@@ -248,18 +290,524 @@ def get_config(request: Request) -> dict[str, object]:
     }
 
 
-@app.post("/api/predict", response_model=PredictResponse, tags=["case01"])
-def predict(request: Request, payload: PredictRequest) -> dict[str, object]:
+def _pack_ws_binary(header: dict[str, object], *chunks: bytes) -> bytes:
+    """Pack `[uint32 header_len][padded UTF-8 JSON header][float32 chunks]` with 4-byte alignment."""
+    header_bytes = json.dumps(header, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    pad_len = (-len(header_bytes)) % 4
+    if pad_len:
+        header_bytes += b" " * pad_len
+    return struct.pack("<I", len(header_bytes)) + header_bytes + b"".join(chunks)
+
+
+def _predict_binary_cached(
+    registry: ModelRegistry,
+    cache: PredictionCache,
+    model_id: str,
+    vec: list[float],
+    check_bounds: bool,
+) -> tuple[dict[str, object], bytes, bool]:
+    entry = registry.get_entry(model_id)
+    model_version = str(entry.get("version", ""))
+    key = (model_id, model_version, bool(check_bounds), make_params_key(vec))
+    hit = cache.get(key)
+    if hit is not None:
+        meta, payload_bytes = hit
+        return {**meta, "cached": True}, payload_bytes, True
+
+    model = registry.get_model(model_id)
+    meta, payload_bytes = model.predict_binary_parts(vec, check_bounds=check_bounds)
+    cache.put(key, (meta, payload_bytes))
+    return {**meta, "cached": False}, payload_bytes, False
+
+
+def _binary_parts_to_compact_json(
+    meta: dict[str, object],
+    payload_bytes: bytes,
+    *,
+    cached: bool,
+) -> dict[str, object]:
+    n_freq = int(meta["n_freq"])  # type: ignore[arg-type]
+    arr = np.frombuffer(payload_bytes, dtype="<f4").reshape(6, n_freq)
+    breaks = meta["phase_breaks"]  # type: ignore[index]
+
+    def _phase_list(row: np.ndarray, break_idxs: list[int]) -> list[float | None]:
+        vals: list[float | None] = np.round(row.astype(np.float64), 2).tolist()
+        for idx in break_idxs:
+            if 0 <= idx < len(vals):
+                vals[idx] = None
+        return vals
+
+    return {
+        "f_ghz": [],
+        "s11_db": np.round(arr[0].astype(np.float64), 3).tolist(),
+        "s21_db": np.round(arr[1].astype(np.float64), 3).tolist(),
+        "s22_db": np.round(arr[2].astype(np.float64), 3).tolist(),
+        "s11_phase_deg": _phase_list(arr[3], breaks["s11"]),  # type: ignore[index]
+        "s21_phase_deg": _phase_list(arr[4], breaks["s21"]),  # type: ignore[index]
+        "s22_phase_deg": _phase_list(arr[5], breaks["s22"]),  # type: ignore[index]
+        "inference_ms": meta["inference_ms"],
+        "max_sigma_max": meta["max_sigma_max"],
+        "is_passive": meta["is_passive"],
+        "s21_f0_db": meta["s21_f0_db"],
+        "f0_ghz": meta["f0_ghz"],
+        "transmission_zeros": meta["transmission_zeros"],
+        "model_name": meta["model_id"],
+        "model_id": meta["model_id"],
+        "model_display_name": meta["model_display_name"],
+        "model_arch": meta["model_arch"],
+        "cached": cached,
+    }
+
+
+def _build_sweep_vectors(
+    base_vec: list[float],
+    param_name: str,
+    step_mm: float,
+    radius_steps: int | None = None,
+) -> list[list[float]]:
+    if param_name not in ref.PARAMETER_NAMES:
+        raise ValueError(f"Неизвестный параметр: {param_name}")
+    idx = ref.PARAMETER_NAMES.index(param_name)
+    base_val = float(ref.BASE_VALUES_MM[idx])
+    min_val = base_val - ref.MAX_DEVIATION_MM
+    max_val = base_val + ref.MAX_DEVIATION_MM
+    cur_val = float(base_vec[idx])
+    step = max(1e-6, float(step_mm))
+
+    n_total = round((max_val - min_val) / step)
+    candidates: list[float] = []
+    max_dist = None if radius_steps is None else radius_steps * step + step * 0.25
+    for k in range(n_total + 1):
+        val = round(min_val + k * step, 6)
+        if val < min_val - 1e-9 or val > max_val + 1e-9:
+            continue
+        val = max(min_val, min(max_val, val))
+        if max_dist is None or abs(val - cur_val) <= max_dist:
+            candidates.append(val)
+
+    candidates.sort(key=lambda v: abs(v - cur_val))
+    out: list[list[float]] = []
+    for val in candidates:
+        vec_copy = list(base_vec)
+        vec_copy[idx] = val
+        out.append(vec_copy)
+    return out
+
+
+def _sweep_context_key(
+    mid: str,
+    cmp_id: str | None,
+    param_name: str,
+    vec: list[float],
+) -> tuple[str, str | None, str, tuple[int, ...]]:
+    q = list(make_params_key(vec))
+    if param_name in ref.PARAMETER_NAMES:
+        q[ref.PARAMETER_NAMES.index(param_name)] = 0
+    return (mid, cmp_id, param_name, tuple(q))
+
+
+def _run_sweep_chunk_sync(
+    registry: ModelRegistry,
+    cache: PredictionCache,
+    model_id: str,
+    chunk_vecs: list[list[float]],
+    check_bounds: bool,
+    cancel_event: threading.Event,
+) -> int:
+    if cancel_event.is_set() or not chunk_vecs:
+        return 0
+    entry = registry.get_entry(model_id)
+    model_version = str(entry.get("version", ""))
+
+    missing_vecs: list[list[float]] = []
+    missing_keys = []
+    for vec in chunk_vecs:
+        key = (model_id, model_version, bool(check_bounds), make_params_key(vec))
+        if not cache.has(key):
+            missing_vecs.append(vec)
+            missing_keys.append(key)
+
+    if not missing_vecs or cancel_event.is_set():
+        return 0
+
+    model = registry.get_model(model_id)
+    results = model.predict_binary_batch(missing_vecs, check_bounds=check_bounds)
+    items = list(zip(missing_keys, results))
+    cache.put_many(items)
+    return len(items)
+
+
+def _is_ws_predict_cached(
+    registry: ModelRegistry,
+    cache: PredictionCache,
+    mid: str,
+    cmp_id: str | None,
+    vec: list[float],
+    check_bounds: bool,
+) -> bool:
+    p_key = make_params_key(vec)
+    entry = registry.get_entry(mid)
+    if not cache.has((mid, str(entry.get("version", "")), bool(check_bounds), p_key)):
+        return False
+    if cmp_id and cmp_id.strip() and cmp_id != mid:
+        try:
+            cmp_entry = registry.get_entry(cmp_id)
+            if not cache.has((cmp_id, str(cmp_entry.get("version", "")), bool(check_bounds), p_key)):
+                return False
+        except Exception:
+            return True
+    return True
+
+
+def _run_http_sweep_sync(
+    registry: ModelRegistry,
+    cache: PredictionCache,
+    target_models: list[str],
+    base_vec: list[float],
+    vectors: list[list[float]],
+    check_bounds: bool,
+    cancel_ev: threading.Event,
+) -> int:
+    computed = 0
+    for target_mid in target_models:
+        if cancel_ev.is_set():
+            return computed
+        computed += _run_sweep_chunk_sync(registry, cache, target_mid, [base_vec], check_bounds, cancel_ev)
+    for target_mid in target_models:
+        if cancel_ev.is_set():
+            return computed
+        computed += _run_sweep_chunk_sync(registry, cache, target_mid, vectors, check_bounds, cancel_ev)
+    return computed
+
+
+def _run_ws_predict_sync(
+    registry: ModelRegistry,
+    cache: PredictionCache,
+    model_id: str | None,
+    compare_model_id: str | None,
+    vec: list[float],
+    check_bounds: bool,
+) -> tuple[dict[str, object], bytes, bytes]:
+    mid = _resolve_model_id(registry, model_id)
+    p_meta, p_bytes, _ = _predict_binary_cached(registry, cache, mid, vec, check_bounds)
+
+    c_meta: dict[str, object] | None = None
+    c_bytes = b""
+    if compare_model_id and compare_model_id.strip() and compare_model_id != mid:
+        try:
+            cmp_id = _resolve_model_id(registry, compare_model_id)
+            c_meta, c_bytes, _ = _predict_binary_cached(registry, cache, cmp_id, vec, check_bounds)
+        except Exception:
+            c_meta = None
+            c_bytes = b""
+
+    return {"primary": p_meta, "compare": c_meta}, p_bytes, c_bytes
+
+
+@app.websocket("/ws/predict")
+async def ws_predict(websocket: WebSocket) -> None:
+    await websocket.accept()
+    registry: ModelRegistry = websocket.app.state.registry
+    cache: PredictionCache = websocket.app.state.predict_cache
+    send_lock = asyncio.Lock()
+    live_idle_event = asyncio.Event()
+    live_idle_event.set()
+    sweep_task: asyncio.Task[None] | None = None
+    sweep_cancel: threading.Event | None = None
+    active_sweep_ctx: tuple[str, str | None, str, tuple[int, ...]] | None = None
+
+    async def send_json_locked(data: dict[str, object]) -> None:
+        async with send_lock:
+            await websocket.send_json(data)
+
+    async def send_bytes_locked(data: bytes) -> None:
+        async with send_lock:
+            await websocket.send_bytes(data)
+
+    def cancel_active_sweep() -> None:
+        nonlocal sweep_task, sweep_cancel, active_sweep_ctx
+        if sweep_cancel is not None:
+            sweep_cancel.set()
+            sweep_cancel = None
+        if sweep_task is not None and not sweep_task.done():
+            sweep_task.cancel()
+        sweep_task = None
+        active_sweep_ctx = None
+
+    async def run_sweep_job(
+        *,
+        req_id: object,
+        mid: str,
+        cmp_id: str | None,
+        param_name: str,
+        base_vec: list[float],
+        vectors: list[list[float]],
+        sweep_ctx: tuple[str, str | None, str, tuple[int, ...]],
+        check_bounds: bool,
+        cancel_ev: threading.Event,
+    ) -> None:
+        nonlocal active_sweep_ctx
+        computed = 0
+        target_models = [mid]
+        if cmp_id and cmp_id.strip() and cmp_id != mid:
+            target_models.append(cmp_id)
+
+        try:
+            # Phase 1: Current user-selected point strictly first
+            await live_idle_event.wait()
+            if cancel_ev.is_set():
+                return
+            for target_mid in target_models:
+                await live_idle_event.wait()
+                if cancel_ev.is_set():
+                    return
+                computed += await asyncio.to_thread(
+                    _run_sweep_chunk_sync,
+                    registry,
+                    cache,
+                    target_mid,
+                    [base_vec],
+                    check_bounds,
+                    cancel_ev,
+                )
+
+            # Phase 2: Single-shot full-range batch of all remaining missing points
+            for target_mid in target_models:
+                await live_idle_event.wait()
+                if cancel_ev.is_set():
+                    return
+                computed += await asyncio.to_thread(
+                    _run_sweep_chunk_sync,
+                    registry,
+                    cache,
+                    target_mid,
+                    vectors,
+                    check_bounds,
+                    cancel_ev,
+                )
+                await asyncio.sleep(0)
+
+            if not cancel_ev.is_set():
+                if active_sweep_ctx == sweep_ctx:
+                    active_sweep_ctx = None
+                await send_json_locked(
+                    {
+                        "type": "prefetch_ok",
+                        "req_id": req_id,
+                        "param_name": param_name,
+                        "total_points": len(vectors),
+                        "computed": computed,
+                    }
+                )
+        except asyncio.CancelledError:
+            return
+        except Exception:
+            return
+
+    try:
+        while True:
+            msg = await websocket.receive_json()
+            if not isinstance(msg, dict):
+                await send_json_locked({"type": "error", "req_id": None, "detail": "Ожидался JSON-объект."})
+                continue
+
+            req_id = msg.get("req_id")
+            msg_type = msg.get("type")
+
+            try:
+                if msg_type == "warmup":
+                    mid = _resolve_model_id(registry, msg.get("model_id"))
+                    resolved_id, was_loaded, elapsed_ms = await asyncio.to_thread(
+                        registry.warmup_model, mid, ref.BASE_VALUES_MM
+                    )
+                    await send_json_locked(
+                        {
+                            "type": "warmup_ok",
+                            "req_id": req_id,
+                            "model_id": resolved_id,
+                            "already_loaded": was_loaded,
+                            "warmup_ms": round(elapsed_ms, 2),
+                        }
+                    )
+                elif msg_type == "predict":
+                    req = PredictRequest(
+                        model_id=msg.get("model_id"),
+                        params=msg.get("params"),
+                        geometry_mm=msg.get("geometry_mm"),
+                        check_bounds=bool(msg.get("check_bounds", True)),
+                    )
+                    vec = req.to_vector()
+                    mid = _resolve_model_id(registry, req.model_id)
+                    cmp_raw = msg.get("compare_model_id")
+                    cmp_id: str | None = None
+                    if isinstance(cmp_raw, str) and cmp_raw.strip() and cmp_raw.strip() != mid:
+                        try:
+                            cmp_id = _resolve_model_id(registry, cmp_raw.strip())
+                        except HTTPException:
+                            cmp_id = None
+
+                    is_hit = _is_ws_predict_cached(registry, cache, mid, cmp_id, vec, req.check_bounds)
+                    if not is_hit:
+                        if active_sweep_ctx is not None:
+                            cur_ctx = _sweep_context_key(mid, cmp_id, active_sweep_ctx[2], vec)
+                            if cur_ctx == active_sweep_ctx and sweep_task is not None and not sweep_task.done():
+                                try:
+                                    await asyncio.shield(sweep_task)
+                                except (asyncio.CancelledError, Exception):
+                                    pass
+                            elif cur_ctx != active_sweep_ctx:
+                                cancel_active_sweep()
+
+                        live_idle_event.clear()
+                        try:
+                            meta_pair, p_bytes, c_bytes = await asyncio.to_thread(
+                                _run_ws_predict_sync,
+                                registry,
+                                cache,
+                                mid,
+                                cmp_id,
+                                vec,
+                                req.check_bounds,
+                            )
+                        finally:
+                            live_idle_event.set()
+                    else:
+                        meta_pair, p_bytes, c_bytes = await asyncio.to_thread(
+                            _run_ws_predict_sync,
+                            registry,
+                            cache,
+                            mid,
+                            cmp_id,
+                            vec,
+                            req.check_bounds,
+                        )
+
+                    frame = _pack_ws_binary(
+                        {"type": "predict_ok", "req_id": req_id, **meta_pair},
+                        p_bytes,
+                        c_bytes,
+                    )
+                    await send_bytes_locked(frame)
+                elif msg_type == "prefetch_sweep":
+                    cancel_active_sweep()
+                    req = PredictRequest(
+                        model_id=msg.get("model_id"),
+                        params=msg.get("params"),
+                        geometry_mm=msg.get("geometry_mm"),
+                        check_bounds=bool(msg.get("check_bounds", True)),
+                    )
+                    vec = req.to_vector()
+                    mid = _resolve_model_id(registry, req.model_id)
+                    cmp_raw = msg.get("compare_model_id")
+                    cmp_id = None
+                    if isinstance(cmp_raw, str) and cmp_raw.strip() and cmp_raw.strip() != mid:
+                        try:
+                            cmp_id = _resolve_model_id(registry, cmp_raw.strip())
+                        except HTTPException:
+                            cmp_id = None
+                    param_name = str(msg.get("param_name") or "")
+                    step_mm = float(msg.get("step_mm", 0.0005))
+                    radius_raw = msg.get("radius_steps")
+                    radius_steps = None if radius_raw is None else max(1, min(400, int(radius_raw)))
+                    vectors = _build_sweep_vectors(vec, param_name, step_mm, radius_steps)
+
+                    sweep_ctx = _sweep_context_key(mid, cmp_id, param_name, vec)
+                    active_sweep_ctx = sweep_ctx
+                    sweep_cancel = threading.Event()
+                    sweep_task = asyncio.create_task(
+                        run_sweep_job(
+                            req_id=req_id,
+                            mid=mid,
+                            cmp_id=cmp_id,
+                            param_name=param_name,
+                            base_vec=vec,
+                            vectors=vectors,
+                            sweep_ctx=sweep_ctx,
+                            check_bounds=req.check_bounds,
+                            cancel_ev=sweep_cancel,
+                        )
+                    )
+                else:
+                    await send_json_locked(
+                        {"type": "error", "req_id": req_id, "detail": f"Неизвестный тип сообщения: {msg_type}"}
+                    )
+            except HTTPException as exc:
+                await send_json_locked({"type": "error", "req_id": req_id, "detail": exc.detail})
+            except ValueError as exc:
+                await send_json_locked({"type": "error", "req_id": req_id, "detail": str(exc)})
+            except Exception as exc:
+                await send_json_locked({"type": "error", "req_id": req_id, "detail": f"Ошибка сервера: {exc}"})
+    except WebSocketDisconnect:
+        return
+    finally:
+        cancel_active_sweep()
+
+
+@app.post("/api/predict", response_model=None, responses={200: {"model": PredictResponse}}, tags=["case01"])
+def predict(request: Request, payload: PredictRequest) -> Response | dict[str, object]:
     registry: ModelRegistry = request.app.state.registry
+    cache: PredictionCache = request.app.state.predict_cache
     mid = _resolve_model_id(registry, payload.model_id)
     try:
-        model = registry.get_model(mid)
         vec = payload.to_vector()
-        return model.predict_detailed(vec, check_bounds=payload.check_bounds)
+        if payload.compact:
+            meta, payload_bytes, was_cached = _predict_binary_cached(
+                registry, cache, mid, vec, payload.check_bounds
+            )
+            return JSONResponse(content=_binary_parts_to_compact_json(meta, payload_bytes, cached=was_cached))
+        model = registry.get_model(mid)
+        result = model.predict_detailed(vec, check_bounds=payload.check_bounds, compact=False)
+        return PredictResponse(**result).model_dump()
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Ошибка модели '{mid}': {exc}") from exc
+
+
+@app.post("/api/predict/sweep", tags=["case01"])
+def schedule_predict_sweep(
+    request: Request,
+    payload: PredictSweepRequest,
+    background_tasks: BackgroundTasks,
+) -> dict[str, object]:
+    registry: ModelRegistry = request.app.state.registry
+    cache: PredictionCache = request.app.state.predict_cache
+    mid = _resolve_model_id(registry, payload.model_id)
+    try:
+        vec = payload.to_vector()
+        vectors = _build_sweep_vectors(vec, payload.param_name, payload.step_mm, payload.radius_steps)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    target_models = [mid]
+    cmp_raw = payload.compare_model_id
+    if cmp_raw and cmp_raw.strip() and cmp_raw.strip() != mid:
+        try:
+            target_models.append(_resolve_model_id(registry, cmp_raw.strip()))
+        except HTTPException:
+            pass
+
+    prev_cancel: threading.Event | None = getattr(request.app.state, "http_sweep_cancel", None)
+    if prev_cancel is not None:
+        prev_cancel.set()
+
+    cancel_ev = threading.Event()
+    request.app.state.http_sweep_cancel = cancel_ev
+    background_tasks.add_task(
+        _run_http_sweep_sync,
+        registry,
+        cache,
+        target_models,
+        vec,
+        vectors,
+        payload.check_bounds,
+        cancel_ev,
+    )
+    return {
+        "status": "scheduled",
+        "param_name": payload.param_name,
+        "total_points": len(vectors),
+    }
 
 
 @app.get("/api/training-summary", tags=["case01"])
@@ -280,7 +828,11 @@ def get_training_summary(
         if entry["has_history"]:
             hist = registry.get_history(entry["model_id"])
             if hist:
-                histories[entry["model_id"]] = hist
+                histories[entry["model_id"]] = [
+                    {"epoch": row["epoch"], "val_r2": round(float(row["val_r2"]), 6)}
+                    for row in hist
+                    if "val_r2" in row
+                ]
 
     return {
         "best_model_id": registry.get_best_model_id(),
@@ -376,7 +928,8 @@ def get_eval_sample_detail(
     sample_id: int,
     model_id: str | None = Query(default=None),
     split: Literal["val", "internal_test"] = Query(default="val"),
-) -> dict[str, object]:
+    compact: bool = Query(default=False),
+) -> JSONResponse:
     _check_split_access(split)
     registry: ModelRegistry = request.app.state.registry
     mid = _resolve_model_id(registry, model_id)
@@ -406,47 +959,49 @@ def get_eval_sample_detail(
     err_s22 = np.abs(s_pred[:, 1, 1] - s_true[:, 1, 1])
     err_rms = np.sqrt((err_s11**2 + err_s21**2 + err_s22**2) / 3.0)
 
-    return {
-        "model_id": mid,
-        "split": split,
-        "sample_id": sample_id,
-        "dataset_idx": row["dataset_idx"],
-        "filename": val_data["filenames"][sample_id],
-        "metrics": {
-            "sse": row["sse"],
-            "mae_mag": row["mae_mag"],
-            "target_freq_db_diff": row["target_freq_db_diff"],
-            "passband_max_db_diff": row["passband_max_db_diff"],
-            "tz_count_diff": row["tz_count_diff"],
-            "tz_mismatch_mhz": row["tz_mismatch_mhz"],
-            "tz_depth_diff_db": row["tz_depth_diff_db"],
-        },
-        "params": params_dict,
-        "geometry_mm": [round(float(v), 6) for v in x_vec],
-        "f_ghz": val_data["f_ghz"],
-        "f0_ghz": 12.73,
-        "true": {
-            "s11_db": to_db_clipped(s_true[:, 0, 0]).tolist(),
-            "s21_db": to_db_clipped(s_true[:, 1, 0]).tolist(),
-            "s22_db": to_db_clipped(s_true[:, 1, 1]).tolist(),
-            "s11_phase_deg": phase_deg_with_breaks(s_true[:, 0, 0]),
-            "s21_phase_deg": phase_deg_with_breaks(s_true[:, 1, 0]),
-            "s22_phase_deg": phase_deg_with_breaks(s_true[:, 1, 1]),
-            "transmission_zeros": row["tz_true"],
-        },
-        "pred": {
-            "s11_db": to_db_clipped(s_pred[:, 0, 0]).tolist(),
-            "s21_db": to_db_clipped(s_pred[:, 1, 0]).tolist(),
-            "s22_db": to_db_clipped(s_pred[:, 1, 1]).tolist(),
-            "s11_phase_deg": phase_deg_with_breaks(s_pred[:, 0, 0]),
-            "s21_phase_deg": phase_deg_with_breaks(s_pred[:, 1, 0]),
-            "s22_phase_deg": phase_deg_with_breaks(s_pred[:, 1, 1]),
-            "transmission_zeros": row["tz_pred"],
-        },
-        "complex_error": {
-            "s11": err_s11.tolist(),
-            "s21": err_s21.tolist(),
-            "s22": err_s22.tolist(),
-            "rms": err_rms.tolist(),
-        },
-    }
+    return JSONResponse(
+        content={
+            "model_id": mid,
+            "split": split,
+            "sample_id": sample_id,
+            "dataset_idx": row["dataset_idx"],
+            "filename": val_data["filenames"][sample_id],
+            "metrics": {
+                "sse": row["sse"],
+                "mae_mag": row["mae_mag"],
+                "target_freq_db_diff": row["target_freq_db_diff"],
+                "passband_max_db_diff": row["passband_max_db_diff"],
+                "tz_count_diff": row["tz_count_diff"],
+                "tz_mismatch_mhz": row["tz_mismatch_mhz"],
+                "tz_depth_diff_db": row["tz_depth_diff_db"],
+            },
+            "params": params_dict,
+            "geometry_mm": [round(float(v), 6) for v in x_vec],
+            "f_ghz": [] if compact else val_data["f_ghz"],
+            "f0_ghz": 12.73,
+            "true": {
+                "s11_db": np.round(to_db_clipped(s_true[:, 0, 0]), 3).tolist(),
+                "s21_db": np.round(to_db_clipped(s_true[:, 1, 0]), 3).tolist(),
+                "s22_db": np.round(to_db_clipped(s_true[:, 1, 1]), 3).tolist(),
+                "s11_phase_deg": phase_deg_with_breaks(s_true[:, 0, 0], decimals=2),
+                "s21_phase_deg": phase_deg_with_breaks(s_true[:, 1, 0], decimals=2),
+                "s22_phase_deg": phase_deg_with_breaks(s_true[:, 1, 1], decimals=2),
+                "transmission_zeros": row["tz_true"],
+            },
+            "pred": {
+                "s11_db": np.round(to_db_clipped(s_pred[:, 0, 0]), 3).tolist(),
+                "s21_db": np.round(to_db_clipped(s_pred[:, 1, 0]), 3).tolist(),
+                "s22_db": np.round(to_db_clipped(s_pred[:, 1, 1]), 3).tolist(),
+                "s11_phase_deg": phase_deg_with_breaks(s_pred[:, 0, 0], decimals=2),
+                "s21_phase_deg": phase_deg_with_breaks(s_pred[:, 1, 0], decimals=2),
+                "s22_phase_deg": phase_deg_with_breaks(s_pred[:, 1, 1], decimals=2),
+                "transmission_zeros": row["tz_pred"],
+            },
+            "complex_error": {
+                "s11": np.round(err_s11, 5).tolist(),
+                "s21": np.round(err_s21, 5).tolist(),
+                "s22": np.round(err_s22, 5).tolist(),
+                "rms": np.round(err_rms, 5).tolist(),
+            },
+        }
+    )

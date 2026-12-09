@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from 'react';
+import { memo, useCallback, useMemo } from 'react';
 import type uPlot from 'uplot';
 
 import type { PredictResponse } from '@/api/types';
@@ -44,7 +44,11 @@ function drawDiamond(
   }
 }
 
-export function SParamCharts({ prediction, comparePrediction, compact = false }: SParamChartsProps) {
+export const SParamCharts = memo(function SParamCharts({
+  prediction,
+  comparePrediction,
+  compact = false,
+}: SParamChartsProps) {
   const visibleS = useSimulatorStore((s) => s.visibleS);
   const showTz = useSimulatorStore((s) => s.showTz);
   const zoomMode = useSimulatorStore((s) => s.zoomMode);
@@ -250,7 +254,7 @@ export function SParamCharts({ prediction, comparePrediction, compact = false }:
 
   const magData = useMemo<uPlot.AlignedData>(() => {
     if (!prediction) return [[]];
-    const cols: (number[] | (number | null)[])[] = [prediction.f_ghz];
+    const cols: (number[] | Float32Array | (number | null)[])[] = [prediction.f_ghz];
     if (visibleS.s21) cols.push(prediction.s21_db);
     if (visibleS.s11) cols.push(prediction.s11_db);
     if (visibleS.s22) cols.push(prediction.s22_db);
@@ -396,6 +400,8 @@ export function SParamCharts({ prediction, comparePrediction, compact = false }:
     );
   }
 
+  const overlayKey = `${showTz}-${visibleS.s21}-${highlightedTz?.side ?? ''}-${highlightedTz?.index ?? ''}`;
+
   return (
     <div className="stack" style={{ gap: 10 }}>
       <div className="plot-card">
@@ -413,7 +419,7 @@ export function SParamCharts({ prediction, comparePrediction, compact = false }:
           xRange={xRange}
           resetScalesOnDataChange={false}
           onDrawOverlay={drawMagOverlay}
-          overlayVersion={{ showTz, s21: visibleS.s21, highlightedTz, prediction, comparePrediction }}
+          overlayVersion={overlayKey}
           onUserZoom={handleUserZoom}
           onResetZoom={handleResetZoom}
         />
@@ -439,4 +445,4 @@ export function SParamCharts({ prediction, comparePrediction, compact = false }:
       </div>
     </div>
   );
-}
+});

@@ -7,6 +7,7 @@ import { KpiCard } from '@/components/ui/KpiCard';
 import { SParamToggleBar } from '@/components/ui/SParamToggleBar';
 import { deltaCssClass, formatDeltaUm } from '@/domain/formatting';
 import type { SParamKey, VisibleSParams, ZoomMode } from '@/domain/sparamMetrics';
+import { useLoadingToast } from '@/hooks/useLoadingToast';
 
 import { SampleComparisonCharts } from './SampleComparisonCharts';
 
@@ -14,6 +15,7 @@ interface SampleExplorerProps {
   selectedModelId: string | null;
   allowTestEval: boolean;
   paramMetas: ParameterMeta[];
+  fGhz: number[];
   onHistogramsChange: (histograms: { sse: Histogram; mae_mag: Histogram } | null) => void;
 }
 
@@ -29,6 +31,7 @@ export function SampleExplorer({
   selectedModelId,
   allowTestEval,
   paramMetas,
+  fGhz,
   onHistogramsChange,
 }: SampleExplorerProps) {
   const [split, setSplit] = useState<EvalSplit>('val');
@@ -81,7 +84,26 @@ export function SampleExplorer({
   }, [items, pickedSample, selectedModelId, split]);
 
   const detailQuery = useEvalSampleDetail(selectedSampleId, selectedModelId, split);
-  const detail = detailQuery.data ?? null;
+  const rawDetail = detailQuery.data ?? null;
+  const detail = useMemo(() => {
+    if (!rawDetail) return null;
+    if (rawDetail.f_ghz.length > 0) return rawDetail;
+    if (fGhz.length === 0) return null;
+    return { ...rawDetail, f_ghz: fGhz };
+  }, [rawDetail, fGhz]);
+
+  useLoadingToast(
+    'results-samples',
+    samplesQuery.isFetching,
+    'Загрузка списка примеров…',
+    selectedModelId ?? undefined,
+  );
+  useLoadingToast(
+    'results-sample-detail',
+    detailQuery.isFetching,
+    'Загрузка графиков примера…',
+    selectedSampleId !== null ? `val_id=${selectedSampleId}` : undefined,
+  );
 
   const baseMap = useMemo(() => {
     const map: Record<string, number> = {};
@@ -270,18 +292,20 @@ export function SampleExplorer({
           />
 
           {detail ? (
-            <SampleComparisonCharts
-              detail={detail}
-              visibleS={visibleS}
-              showTz={showTz}
-              zoomMode={zoomMode}
-              customXRange={customXRange}
-              onUserZoom={(min, max) => setCustomXRange([min, max])}
-              onResetZoom={() => {
-                setZoomMode('full');
-                setCustomXRange(null);
-              }}
-            />
+            <div className={detailQuery.isFetching ? 'is-updating' : undefined}>
+              <SampleComparisonCharts
+                detail={detail}
+                visibleS={visibleS}
+                showTz={showTz}
+                zoomMode={zoomMode}
+                customXRange={customXRange}
+                onUserZoom={(min, max) => setCustomXRange([min, max])}
+                onResetZoom={() => {
+                  setZoomMode('full');
+                  setCustomXRange(null);
+                }}
+              />
+            </div>
           ) : (
             <div className="skeleton" style={{ height: 420 }} />
           )}

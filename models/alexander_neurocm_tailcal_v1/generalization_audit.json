@@ -1,0 +1,313 @@
+{
+  "split": "fold_0 val",
+  "baseline": "Published FastNeuroCM with fixed POD amplitude correction",
+  "candidate": "Published FastNeuroCM with Ridge+MLP amplitude correction and Ridge phase correction in the tails",
+  "ridge_control": "Published FastNeuroCM with Ridge amplitude and phase corrections in the tails",
+  "protocol": {
+    "series": "Series labels parsed from the N0–N5 input file paths. Each series contributed to the original training and validation split.",
+    "distance": "Distance to the nearest fold_0 train geometry. Standardize each size by the fold_0 training standard deviation and take the RMS difference across the 17 sizes.",
+    "intervals": "Paired bootstrap over geometries in each slice, 1200 resamples. Intervals describe variation within fold_0 val.",
+    "transmission_zeros": "Local minima found separately by side with 3 dB prominence. One-to-one matching within 1 MHz."
+  },
+  "metadata": {
+    "oof_count": 4000,
+    "exact_train_val_duplicates": 0,
+    "nearest_std_distances_rms": [
+      0.4008102788319491,
+      0.6292975078048422,
+      0.678450175465256,
+      0.721534122220182,
+      0.9333570336557379
+    ]
+  },
+  "slices": [
+    {
+      "name": "N0",
+      "n": 153,
+      "f1": 0.9675090252707581,
+      "missed": 10,
+      "spurious": 8,
+      "depth_p95_db": 3.108848744743921,
+      "f0_p95_db": 0.3489289109799593,
+      "fixed_tail_db": 0.40170694219885594,
+      "fixed_phase_deg": 0.7544830613350568,
+      "ridge_tail_db": 0.22914270337969178,
+      "ridge_phase_deg": 0.49239007732621914,
+      "mlp_tail_db": 0.21961337335773656,
+      "mlp_phase_deg": 0.4923900773262163,
+      "delta_mlp_fixed_amp": {
+        "delta_p95": -0.18209356884111938,
+        "ci95": [
+          -0.24820003662877027,
+          -0.0922925392029525
+        ]
+      },
+      "delta_mlp_ridge_amp": {
+        "delta_p95": -0.009529330021955218,
+        "ci95": [
+          -0.047148789716921824,
+          0.007671724646872003
+        ]
+      },
+      "delta_mlp_fixed_phase": {
+        "delta_p95": -0.2620929840088405,
+        "ci95": [
+          -0.33539043602326807,
+          -0.1823644363003084
+        ]
+      }
+    },
+    {
+      "name": "N1",
+      "n": 167,
+      "f1": 0.9740740740740741,
+      "missed": 8,
+      "spurious": 6,
+      "depth_p95_db": 4.340215880827416,
+      "f0_p95_db": 0.30257419095012206,
+      "fixed_tail_db": 0.33963542499574734,
+      "fixed_phase_deg": 0.7949147096634785,
+      "ridge_tail_db": 0.25979946342496374,
+      "ridge_phase_deg": 0.5844908701705777,
+      "mlp_tail_db": 0.222803586789654,
+      "mlp_phase_deg": 0.5844908701705784,
+      "delta_mlp_fixed_amp": {
+        "delta_p95": -0.11683183820609333,
+        "ci95": [
+          -0.1903764445329061,
+          -0.04918085141550694
+        ]
+      },
+      "delta_mlp_ridge_amp": {
+        "delta_p95": -0.03699587663530973,
+        "ci95": [
+          -0.05749255988588475,
+          0.0024302621802047763
+        ]
+      },
+      "delta_mlp_fixed_phase": {
+        "delta_p95": -0.2104238394929001,
+        "ci95": [
+          -0.3420578478189077,
+          -0.07128495227962224
+        ]
+      }
+    },
+    {
+      "name": "N2",
+      "n": 161,
+      "f1": 0.971830985915493,
+      "missed": 8,
+      "spurious": 8,
+      "depth_p95_db": 3.292136913468834,
+      "f0_p95_db": 0.4094709451725578,
+      "fixed_tail_db": 0.34580648549986037,
+      "fixed_phase_deg": 0.7459381509986585,
+      "ridge_tail_db": 0.2835307937831608,
+      "ridge_phase_deg": 0.5399516398054351,
+      "mlp_tail_db": 0.23375844925037015,
+      "mlp_phase_deg": 0.5399516398054318,
+      "delta_mlp_fixed_amp": {
+        "delta_p95": -0.11204803624949022,
+        "ci95": [
+          -0.1659026916407768,
+          -0.06759294134315397
+        ]
+      },
+      "delta_mlp_ridge_amp": {
+        "delta_p95": -0.04977234453279067,
+        "ci95": [
+          -0.1143297177686109,
+          -0.015120704872699071
+        ]
+      },
+      "delta_mlp_fixed_phase": {
+        "delta_p95": -0.20598651119322664,
+        "ci95": [
+          -0.3225343344744105,
+          -0.11205489056336738
+        ]
+      }
+    },
+    {
+      "name": "N3",
+      "n": 187,
+      "f1": 0.9702970297029703,
+      "missed": 9,
+      "spurious": 9,
+      "depth_p95_db": 2.1108349544288822,
+      "f0_p95_db": 0.34313657919239826,
+      "fixed_tail_db": 0.3664238358861219,
+      "fixed_phase_deg": 0.7431993174795621,
+      "ridge_tail_db": 0.26245219100656736,
+      "ridge_phase_deg": 0.5755345362761735,
+      "mlp_tail_db": 0.21117238148099293,
+      "mlp_phase_deg": 0.5755345362761735,
+      "delta_mlp_fixed_amp": {
+        "delta_p95": -0.15525145440512894,
+        "ci95": [
+          -0.179902126953793,
+          -0.07666672178444806
+        ]
+      },
+      "delta_mlp_ridge_amp": {
+        "delta_p95": -0.05127980952557443,
+        "ci95": [
+          -0.0698488964513119,
+          -0.022291808646210023
+        ]
+      },
+      "delta_mlp_fixed_phase": {
+        "delta_p95": -0.16766478120338868,
+        "ci95": [
+          -0.26185175568998853,
+          -0.06905286938406666
+        ]
+      }
+    },
+    {
+      "name": "N4",
+      "n": 160,
+      "f1": 0.9816176470588235,
+      "missed": 6,
+      "spurious": 4,
+      "depth_p95_db": 3.8331855381116435,
+      "f0_p95_db": 0.2949296201806937,
+      "fixed_tail_db": 0.3607509510416541,
+      "fixed_phase_deg": 0.7222260962951448,
+      "ridge_tail_db": 0.2508175120872978,
+      "ridge_phase_deg": 0.5254486545503081,
+      "mlp_tail_db": 0.22851691512726438,
+      "mlp_phase_deg": 0.5254486545503073,
+      "delta_mlp_fixed_amp": {
+        "delta_p95": -0.13223403591438973,
+        "ci95": [
+          -0.14920632646030793,
+          -0.053662071751518395
+        ]
+      },
+      "delta_mlp_ridge_amp": {
+        "delta_p95": -0.02230059696003342,
+        "ci95": [
+          -0.06680290351365209,
+          0.00682451300267665
+        ]
+      },
+      "delta_mlp_fixed_phase": {
+        "delta_p95": -0.19677744174483747,
+        "ci95": [
+          -0.2993894344466707,
+          -0.06908741982313991
+        ]
+      }
+    },
+    {
+      "name": "N5",
+      "n": 172,
+      "f1": 0.9666080843585237,
+      "missed": 11,
+      "spurious": 8,
+      "depth_p95_db": 3.4518661739931282,
+      "f0_p95_db": 0.29100802562631023,
+      "fixed_tail_db": 0.386717041371708,
+      "fixed_phase_deg": 0.7538364331065437,
+      "ridge_tail_db": 0.26448044896783707,
+      "ridge_phase_deg": 0.5809969402515864,
+      "mlp_tail_db": 0.2376032213528933,
+      "mlp_phase_deg": 0.5809969402515871,
+      "delta_mlp_fixed_amp": {
+        "delta_p95": -0.14911382001881468,
+        "ci95": [
+          -0.2670421709887944,
+          -0.0760837293241298
+        ]
+      },
+      "delta_mlp_ridge_amp": {
+        "delta_p95": -0.026877227614943766,
+        "ci95": [
+          -0.051216156961855,
+          0.016294312907592288
+        ]
+      },
+      "delta_mlp_fixed_phase": {
+        "delta_p95": -0.1728394928549566,
+        "ci95": [
+          -0.30108004311920483,
+          -0.10751742847889158
+        ]
+      }
+    },
+    {
+      "name": "nearest_quartile",
+      "n": 250,
+      "f1": 0.9791183294663574,
+      "missed": 10,
+      "spurious": 8,
+      "depth_p95_db": 2.7466010404314094,
+      "f0_p95_db": 0.293701799698209,
+      "fixed_tail_db": 0.33157977446473214,
+      "fixed_phase_deg": 0.7215906428134786,
+      "ridge_tail_db": 0.22487892969882506,
+      "ridge_phase_deg": 0.5228516609553764,
+      "mlp_tail_db": 0.21449280387441064,
+      "mlp_phase_deg": 0.5228516609553775,
+      "delta_mlp_fixed_amp": {
+        "delta_p95": -0.1170869705903215,
+        "ci95": [
+          -0.16585983696081996,
+          -0.07205296356589079
+        ]
+      },
+      "delta_mlp_ridge_amp": {
+        "delta_p95": -0.010386125824414422,
+        "ci95": [
+          -0.038122283232393604,
+          0.013142246112517202
+        ]
+      },
+      "delta_mlp_fixed_phase": {
+        "delta_p95": -0.19873898185810113,
+        "ci95": [
+          -0.2832377701166385,
+          -0.11810836979859209
+        ]
+      }
+    },
+    {
+      "name": "farthest_quartile",
+      "n": 250,
+      "f1": 0.9622641509433962,
+      "missed": 19,
+      "spurious": 13,
+      "depth_p95_db": 5.494592485570978,
+      "f0_p95_db": 0.4022024425061861,
+      "fixed_tail_db": 0.42471232425868055,
+      "fixed_phase_deg": 0.774182854398995,
+      "ridge_tail_db": 0.324391354289599,
+      "ridge_phase_deg": 0.5715594699739096,
+      "mlp_tail_db": 0.23767041963065755,
+      "mlp_phase_deg": 0.5715594699739094,
+      "delta_mlp_fixed_amp": {
+        "delta_p95": -0.187041904628023,
+        "ci95": [
+          -0.28134453644095,
+          -0.13928261681088075
+        ]
+      },
+      "delta_mlp_ridge_amp": {
+        "delta_p95": -0.08672093465894143,
+        "ci95": [
+          -0.11683405966850204,
+          -0.04246308220914261
+        ]
+      },
+      "delta_mlp_fixed_phase": {
+        "delta_p95": -0.20262338442508565,
+        "ci95": [
+          -0.32062704364657996,
+          -0.08981627221813501
+        ]
+      }
+    }
+  ]
+}

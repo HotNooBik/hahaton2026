@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 
-import type { AppConfig, ParameterMeta, ParamName, ParamValues } from '@/api/types';
+import type { AppConfig, ModelEntry, ParameterMeta, ParamName, ParamValues } from '@/api/types';
 import type { HoveredElementInfo } from '@/domain/filterGeometry';
 import type { HighlightedTz, SParamKey, VisibleSParams, ZoomMode } from '@/domain/sparamMetrics';
 
@@ -35,10 +35,14 @@ function readStoredSplitRatio(): number {
 
 export interface SimulatorState {
   initialized: boolean;
+  fGhz: number[];
   params: ParamValues;
   base: ParamValues;
   paramMetas: ParameterMeta[];
+  paramOrder: string[];
   activeParam: ParamName;
+  sweepParam: ParamName | null;
+  sweepSeq: number;
   hoveredElement: HoveredElementInfo | null;
   layoutMode: LayoutMode;
   splitRatio: number;
@@ -47,6 +51,7 @@ export interface SimulatorState {
   xray: boolean;
   selectedModelId: string | null;
   compareModelId: string;
+  modelVersions: Record<string, string>;
   autoPredict: boolean;
   visibleS: VisibleSParams;
   showTz: boolean;
@@ -59,6 +64,7 @@ export interface SimulatorState {
   resetToBase: () => void;
   randomizeParams: () => void;
   setActiveParam: (name: ParamName) => void;
+  requestParamSweep: (name: ParamName) => void;
   setHoveredElement: (el: HoveredElementInfo | null) => void;
   setLayoutMode: (mode: LayoutMode) => void;
   setSplitRatio: (ratio: number) => void;
@@ -67,6 +73,7 @@ export interface SimulatorState {
   setXray: (xray: boolean) => void;
   setSelectedModelId: (id: string | null) => void;
   setCompareModelId: (id: string) => void;
+  setModelVersions: (models: ModelEntry[]) => void;
   setAutoPredict: (auto: boolean) => void;
   toggleSParam: (key: SParamKey) => void;
   toggleShowTz: () => void;
@@ -78,10 +85,14 @@ export interface SimulatorState {
 
 export const useSimulatorStore = create<SimulatorState>((set, get) => ({
   initialized: false,
+  fGhz: [],
   params: {},
   base: {},
   paramMetas: [],
+  paramOrder: [],
   activeParam: 'cavity_l1',
+  sweepParam: null,
+  sweepSeq: 0,
   hoveredElement: null,
   layoutMode: readStoredLayoutMode(),
   splitRatio: readStoredSplitRatio(),
@@ -90,6 +101,7 @@ export const useSimulatorStore = create<SimulatorState>((set, get) => ({
   xray: true,
   selectedModelId: null,
   compareModelId: '',
+  modelVersions: {},
   autoPredict: true,
   visibleS: { s21: true, s11: true, s22: true },
   showTz: true,
@@ -122,13 +134,22 @@ export const useSimulatorStore = create<SimulatorState>((set, get) => ({
       nextModelId = currentSel;
     }
 
+    const versions: Record<string, string> = {};
+    for (const m of config.models) {
+      versions[m.model_id] = m.version ?? '';
+    }
+
     set({
       initialized: true,
+      fGhz: config.f_ghz,
       base,
       params,
       paramMetas: config.parameters,
+      paramOrder: config.parameter_names,
       selectedModelId: nextModelId,
+      modelVersions: versions,
       activeParam: config.parameters[0]?.name ?? 'cavity_l1',
+      sweepParam: null,
     });
   },
 
@@ -139,12 +160,14 @@ export const useSimulatorStore = create<SimulatorState>((set, get) => ({
     set((state) => ({
       params: { ...state.params, [name]: clamped },
       activeParam: name,
+      sweepParam: name,
     }));
   },
 
   resetToBase: () => {
     set((state) => ({
       params: { ...state.base },
+      sweepParam: null,
       highlightedTz: null,
     }));
   },
@@ -155,13 +178,19 @@ export const useSimulatorStore = create<SimulatorState>((set, get) => ({
     for (const meta of paramMetas) {
       const span = meta.max_mm - meta.min_mm;
       const raw = meta.min_mm + Math.random() * span;
-      const snapped = Math.round(raw / meta.step_mm) * meta.step_mm;
+      const snapped = meta.min_mm + Math.round((raw - meta.min_mm) / meta.step_mm) * meta.step_mm;
       next[meta.name] = Math.max(meta.min_mm, Math.min(meta.max_mm, Number(snapped.toFixed(6))));
     }
-    set({ params: next, highlightedTz: null });
+    set({ params: next, sweepParam: null, highlightedTz: null });
   },
 
   setActiveParam: (name) => set({ activeParam: name }),
+  requestParamSweep: (name) =>
+    set((state) => ({
+      activeParam: name,
+      sweepParam: name,
+      sweepSeq: state.sweepSeq + 1,
+    })),
   setHoveredElement: (el) => set({ hoveredElement: el }),
 
   setLayoutMode: (mode) => {
@@ -188,6 +217,13 @@ export const useSimulatorStore = create<SimulatorState>((set, get) => ({
   setXray: (xray) => set({ xray }),
   setSelectedModelId: (id) => set({ selectedModelId: id }),
   setCompareModelId: (id) => set({ compareModelId: id }),
+  setModelVersions: (models) => {
+    const versions: Record<string, string> = {};
+    for (const m of models) {
+      versions[m.model_id] = m.version ?? '';
+    }
+    set({ modelVersions: versions });
+  },
   setAutoPredict: (auto) => set({ autoPredict: auto }),
 
   toggleSParam: (key) => {

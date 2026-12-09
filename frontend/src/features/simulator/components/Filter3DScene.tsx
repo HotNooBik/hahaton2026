@@ -23,7 +23,7 @@ interface CameraRigProps {
 }
 
 function CameraRig({ preset, resetNonce }: CameraRigProps) {
-  const { camera } = useThree();
+  const { camera, invalidate } = useThree();
   const controlsRef = useRef<ComponentRef<typeof OrbitControls> | null>(null);
 
   useEffect(() => {
@@ -34,7 +34,8 @@ function CameraRig({ preset, resetNonce }: CameraRigProps) {
       controlsRef.current.target.set(0, 0, 0);
       controlsRef.current.update();
     }
-  }, [camera, preset, resetNonce]);
+    invalidate();
+  }, [camera, invalidate, preset, resetNonce]);
 
   return (
     <OrbitControls
@@ -59,7 +60,7 @@ function FilterMeshGroup({ onHoveringChange }: FilterMeshGroupProps) {
   const xray = useSimulatorStore((s) => s.xray);
   const activeParam = useSimulatorStore((s) => s.activeParam);
   const hoveredElement = useSimulatorStore((s) => s.hoveredElement);
-  const setActiveParam = useSimulatorStore((s) => s.setActiveParam);
+  const requestParamSweep = useSimulatorStore((s) => s.requestParamSweep);
   const setHoveredElement = useSimulatorStore((s) => s.setHoveredElement);
 
   const layout = useMemo(() => computeFilterLayout3D(params, base, exag), [params, base, exag]);
@@ -81,7 +82,7 @@ function FilterMeshGroup({ onHoveringChange }: FilterMeshGroupProps) {
 
   const handleClick = (e: ThreeEvent<MouseEvent>, paramName: string) => {
     e.stopPropagation();
-    setActiveParam(paramName);
+    requestParamSweep(paramName);
   };
 
   const resolveColor = (paramName: string, elementId: string): number => {
@@ -198,6 +199,7 @@ interface Filter3DSceneProps {
 export default function Filter3DScene({ preset, resetNonce, onHoveringChange }: Filter3DSceneProps) {
   return (
     <Canvas
+      frameloop="demand"
       dpr={[1, 2]}
       camera={{ position: CAMERA_POSITIONS.iso, fov: 40, near: 0.1, far: 600 }}
       onPointerMissed={() => {

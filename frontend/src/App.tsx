@@ -2,6 +2,7 @@ import { Suspense, lazy } from 'react';
 import { Navigate, Route, Routes } from 'react-router';
 
 import { ErrorBoundary } from '@/components/layout/ErrorBoundary';
+import { ToastContainer } from '@/components/ui/ToastContainer';
 import SimulatorPage from '@/features/simulator/SimulatorPage';
 
 const ResultsPage = lazy(() => import('@/features/results/ResultsPage'));
@@ -32,6 +33,7 @@ export default function App() {
         />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
+      <ToastContainer />
     </ErrorBoundary>
   );
 }

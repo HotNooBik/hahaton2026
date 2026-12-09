@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from 'react';
+import { memo, useCallback, useMemo } from 'react';
 import type uPlot from 'uplot';
 
 import type { EvalSampleDetail, TransmissionZero } from '@/api/types';
@@ -27,7 +27,7 @@ interface SampleComparisonChartsProps {
   onResetZoom: () => void;
 }
 
-export function SampleComparisonCharts({
+export const SampleComparisonCharts = memo(function SampleComparisonCharts({
   detail,
   visibleS,
   showTz,
@@ -263,6 +263,8 @@ export function SampleComparisonCharts({
     </div>
   );
 
+  const overlayKey = `${showTz}-${visibleS.s21}`;
+
   return (
     <div className="charts-with-tz">
       <div className="stack" style={{ gap: 10 }}>
@@ -278,7 +280,7 @@ export function SampleComparisonCharts({
             xRange={xRange}
             resetScalesOnDataChange={false}
             onDrawOverlay={drawMagOverlay}
-            overlayVersion={{ detail, showTz, s21: visibleS.s21 }}
+            overlayVersion={overlayKey}
             onUserZoom={onUserZoom}
             onResetZoom={onResetZoom}
           />
@@ -333,4 +335,4 @@ export function SampleComparisonCharts({
       </aside>
     </div>
   );
-}
+});

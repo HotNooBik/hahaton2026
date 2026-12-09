@@ -1,11 +1,14 @@
 import { Suspense, lazy, useEffect, useRef, useState } from 'react';
 
 import { useAppConfig, useModelsPolling, useReloadModels, useTrainingSummary } from '@/api/queries';
+import { api } from '@/api/endpoints';
 import type { Histogram } from '@/api/types';
 import { AppHeader } from '@/components/layout/AppHeader';
 import { ErrorBoundary } from '@/components/layout/ErrorBoundary';
 import { KpiCard } from '@/components/ui/KpiCard';
 import { pickFirstBenchmark } from '@/domain/formatting';
+import { useLoadingToast } from '@/hooks/useLoadingToast';
+import { useToastStore } from '@/store/toastStore';
 
 import { ErrorHistogramChart } from './components/ErrorHistogramChart';
 import { LeaderboardTable } from './components/LeaderboardTable';
@@ -32,7 +35,48 @@ export default function ResultsPage() {
   const summaryQuery = useTrainingSummary(effectiveSelectedModelId);
 
   const summary = summaryQuery.data;
-  const activeModelId = effectiveSelectedModelId ?? summary?.selected_model_id ?? null;
+  const models = summary?.models ?? modelsQuery.data?.models ?? configQuery.data?.models ?? [];
+  const activeModelId =
+    effectiveSelectedModelId ?? summary?.selected_model_id ?? modelsQuery.data?.best_model_id ?? null;
+
+  useLoadingToast('results-summary', summaryQuery.isFetching, 'Загрузка сводки модели…', activeModelId ?? undefined);
+  useLoadingToast('results-reload', reloadMutation.isPending, 'Пересканирование папки models/…');
+
+  const warmupSeqRef = useRef(0);
+  const handleSelectModel = (mid: string) => {
+    setSelectedModelId(mid);
+    const wSeq = ++warmupSeqRef.current;
+    const toastStore = useToastStore.getState();
+    toastStore.upsertLoading('results-warmup', 'Загрузка модели в память…', mid, 120);
+    void api
+      .warmupModel(mid)
+      .then((res) => {
+        if (wSeq !== warmupSeqRef.current) return;
+        if (!res.already_loaded) {
+          useToastStore
+            .getState()
+            .notify('success', 'Модель готова к расчётам', `${res.model_id} · ${res.warmup_ms.toFixed(0)} мс`, 2000);
+        }
+      })
+      .catch(() => {
+        // Ошибки модели отобразит summaryQuery
+      })
+      .finally(() => {
+        if (wSeq === warmupSeqRef.current) {
+          useToastStore.getState().clearLoading('results-warmup');
+        }
+      });
+  };
+
+  const handleReloadModels = () => {
+    reloadMutation.mutate(undefined, {
+      onSuccess: () => useToastStore.getState().notify('success', 'Список моделей обновлён'),
+      onError: (err) =>
+        useToastStore
+          .getState()
+          .notify('error', 'Ошибка обновления моделей', err instanceof Error ? err.message : undefined),
+    });
+  };
 
   const prevModelsVersionRef = useRef<string | null>(null);
   const refetchSummaryRef = useRef(summaryQuery.refetch);
@@ -49,9 +93,11 @@ export default function ResultsPage() {
     prevModelsVersionRef.current = data.version;
   }, [modelsQuery.data]);
 
-  const sel = summary?.selected_model ?? null;
+  const fallbackSelected =
+    models.find((m) => m.model_id === activeModelId) ?? models.find((m) => m.is_best) ?? models[0] ?? null;
+  const sel = summary?.selected_model ?? fallbackSelected;
   const phys = summary?.physics_checks ?? {};
-  const verdict = summary?.verdict ?? { status: 'PENDING', reason: '' };
+  const verdict = summary?.verdict ?? sel?.verdict ?? { status: 'PENDING', reason: '' };
   const bench = pickFirstBenchmark(sel);
 
   const trainTimeStr =
@@ -107,11 +153,11 @@ export default function ResultsPage() {
         </section>
 
         <LeaderboardTable
-          models={summary?.models ?? []}
+          models={models}
           selectedModel={sel}
           selectedModelId={activeModelId}
-          onSelectModel={(mid) => setSelectedModelId(mid)}
-          onReloadModels={() => reloadMutation.mutate()}
+          onSelectModel={handleSelectModel}
+          onReloadModels={handleReloadModels}
           isReloading={reloadMutation.isPending}
         />
 
@@ -142,6 +188,7 @@ export default function ResultsPage() {
           selectedModelId={activeModelId}
           allowTestEval={configQuery.data?.allow_test_eval ?? false}
           paramMetas={configQuery.data?.parameters ?? []}
+          fGhz={configQuery.data?.f_ghz ?? []}
           onHistogramsChange={setHistograms}
         />
       </div>

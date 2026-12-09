@@ -137,7 +137,22 @@ export function UPlotChart({
   useEffect(() => {
     const u = plotRef.current;
     if (!u) return;
-    u.setData(data, resetScalesOnDataChange);
+    if (resetScalesOnDataChange) {
+      u.setData(data, true);
+      if (xRangeRef.current) {
+        u.setScale('x', { min: xRangeRef.current[0], max: xRangeRef.current[1] });
+      }
+      return;
+    }
+    u.setData(data, false);
+    const xScale = u.scales.x;
+    if (xScale?.min != null && xScale?.max != null) {
+      u.redraw(true, false);
+    } else if (xRangeRef.current) {
+      u.setScale('x', { min: xRangeRef.current[0], max: xRangeRef.current[1] });
+    } else {
+      u.setData(data, true);
+    }
   }, [data, resetScalesOnDataChange]);
 
   // Синхронизация программного диапазона X (Full / Passband / TZ click / drag-zoom)
@@ -150,7 +165,10 @@ export function UPlotChart({
   }, [xMin, xMax]);
 
   // Перерисовка оверлея (например, при наведении на ноль передачи в списке)
+  const prevOverlayVersionRef = useRef(overlayVersion);
   useEffect(() => {
+    if (Object.is(prevOverlayVersionRef.current, overlayVersion)) return;
+    prevOverlayVersionRef.current = overlayVersion;
     const u = plotRef.current;
     if (!u) return;
     u.redraw(false);

@@ -29,6 +29,7 @@ export default defineConfig(({ mode }) => {
       proxy: {
         '/api': { target: apiTarget, changeOrigin: true },
         '/health': { target: apiTarget, changeOrigin: true },
+        '/ws': { target: apiTarget, ws: true, changeOrigin: true },
       },
       watch: usePolling ? { usePolling: true, interval: 300 } : undefined,
     },
@@ -36,6 +37,7 @@ export default defineConfig(({ mode }) => {
       port: 4173,
       proxy: {
         '/api': { target: apiTarget, changeOrigin: true },
+        '/ws': { target: apiTarget, ws: true, changeOrigin: true },
       },
     },
     build: {

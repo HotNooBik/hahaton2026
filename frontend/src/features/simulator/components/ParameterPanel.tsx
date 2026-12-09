@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 
 import type { ParameterGroup, ParameterMeta } from '@/api/types';
 import { deltaCssClass, formatDeltaUm } from '@/domain/formatting';
@@ -21,15 +21,87 @@ const GROUP_TABS: { key: GroupFilter; label: string }[] = [
 
 const GROUPS_ORDER: readonly ParameterGroup[] = ['cavities', 'main_irises', 'cross_irises'];
 
-export function ParameterPanel({ isFetching, onRunPredict, compact = false }: ParameterPanelProps) {
-  const initialized = useSimulatorStore((s) => s.initialized);
-  const paramMetas = useSimulatorStore((s) => s.paramMetas);
-  const params = useSimulatorStore((s) => s.params);
-  const base = useSimulatorStore((s) => s.base);
-  const activeParam = useSimulatorStore((s) => s.activeParam);
-  const autoPredict = useSimulatorStore((s) => s.autoPredict);
+interface ParameterRowProps {
+  meta: ParameterMeta;
+  onHoverRow: (name: string) => void;
+  registerRowRef: (name: string, el: HTMLDivElement | null) => void;
+}
+
+const ParameterRow = memo(function ParameterRow({ meta, onHoverRow, registerRowRef }: ParameterRowProps) {
+  const val = useSimulatorStore((s) => s.params[meta.name] ?? meta.base_mm);
+  const baseVal = useSimulatorStore((s) => s.base[meta.name] ?? meta.base_mm);
+  const isActive = useSimulatorStore((s) => s.activeParam === meta.name);
   const setParam = useSimulatorStore((s) => s.setParam);
   const setActiveParam = useSimulatorStore((s) => s.setActiveParam);
+  const requestParamSweep = useSimulatorStore((s) => s.requestParamSweep);
+
+  const dMm = val - baseVal;
+
+  return (
+    <div
+      ref={(el) => registerRowRef(meta.name, el)}
+      className={`param-row${isActive ? ' active' : ''}`}
+      onMouseEnter={() => {
+        onHoverRow(meta.name);
+        setActiveParam(meta.name);
+      }}
+      onPointerDown={() => {
+        onHoverRow(meta.name);
+        requestParamSweep(meta.name);
+      }}
+      onFocus={() => {
+        onHoverRow(meta.name);
+        requestParamSweep(meta.name);
+      }}
+    >
+      <div className="param-meta" title={meta.label_ru}>
+        <div className="param-name">
+          {meta.name}
+          <span className={`param-delta ${deltaCssClass(dMm)}`}>{formatDeltaUm(dMm)}</span>
+        </div>
+        <div className="param-desc">{meta.label_ru}</div>
+      </div>
+
+      <input
+        type="range"
+        aria-label={`${meta.name} slider`}
+        min={meta.min_mm}
+        max={meta.max_mm}
+        step={meta.step_mm}
+        value={val}
+        onChange={(e) => {
+          onHoverRow(meta.name);
+          setParam(meta.name, parseFloat(e.target.value));
+        }}
+      />
+
+      <input
+        type="number"
+        aria-label={`${meta.name} value`}
+        min={meta.min_mm}
+        max={meta.max_mm}
+        step={meta.step_mm}
+        value={val.toFixed(4)}
+        onChange={(e) => {
+          const v = parseFloat(e.target.value);
+          if (Number.isFinite(v)) {
+            onHoverRow(meta.name);
+            setParam(meta.name, v);
+          }
+        }}
+      />
+    </div>
+  );
+});
+
+export const ParameterPanel = memo(function ParameterPanel({
+  isFetching,
+  onRunPredict,
+  compact = false,
+}: ParameterPanelProps) {
+  const initialized = useSimulatorStore((s) => s.initialized);
+  const paramMetas = useSimulatorStore((s) => s.paramMetas);
+  const autoPredict = useSimulatorStore((s) => s.autoPredict);
   const resetToBase = useSimulatorStore((s) => s.resetToBase);
   const randomizeParams = useSimulatorStore((s) => s.randomizeParams);
   const setAutoPredict = useSimulatorStore((s) => s.setAutoPredict);
@@ -39,13 +111,16 @@ export function ParameterPanel({ isFetching, onRunPredict, compact = false }: Pa
   const localActiveRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (activeParam === localActiveRef.current) return;
-    localActiveRef.current = activeParam;
-    const rowEl = rowRefs.current[activeParam];
-    if (rowEl) {
-      rowEl.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-    }
-  }, [activeParam]);
+    return useSimulatorStore.subscribe((state, prevState) => {
+      if (state.activeParam === prevState.activeParam) return;
+      if (state.activeParam === localActiveRef.current) return;
+      localActiveRef.current = state.activeParam;
+      const rowEl = rowRefs.current[state.activeParam];
+      if (rowEl) {
+        rowEl.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      }
+    });
+  }, []);
 
   const grouped = useMemo(() => {
     const map: Record<ParameterGroup, ParameterMeta[]> = {
@@ -67,6 +142,14 @@ export function ParameterPanel({ isFetching, onRunPredict, compact = false }: Pa
   const handleRandom = () => {
     randomizeParams();
     if (!autoPredict) onRunPredict();
+  };
+
+  const handleHoverRow = (name: string) => {
+    localActiveRef.current = name;
+  };
+
+  const registerRowRef = (name: string, el: HTMLDivElement | null) => {
+    rowRefs.current[name] = el;
   };
 
   const visibleGroups = groupFilter === 'all' ? GROUPS_ORDER : [groupFilter];
@@ -142,57 +225,14 @@ export function ParameterPanel({ isFetching, onRunPredict, compact = false }: Pa
                   </span>
                 </div>
 
-                {items.map((meta) => {
-                  const val = params[meta.name] ?? meta.base_mm;
-                  const baseVal = base[meta.name] ?? meta.base_mm;
-                  const dMm = val - baseVal;
-                  const isActive = activeParam === meta.name;
-
-                  return (
-                    <div
-                      key={meta.name}
-                      ref={(el) => {
-                        rowRefs.current[meta.name] = el;
-                      }}
-                      className={`param-row${isActive ? ' active' : ''}`}
-                      onMouseEnter={() => {
-                        localActiveRef.current = meta.name;
-                        setActiveParam(meta.name);
-                      }}
-                    >
-                      <div className="param-meta" title={meta.label_ru}>
-                        <div className="param-name">
-                          {meta.name}
-                          <span className={`param-delta ${deltaCssClass(dMm)}`}>{formatDeltaUm(dMm)}</span>
-                        </div>
-                        <div className="param-desc">{meta.label_ru}</div>
-                      </div>
-
-                      <input
-                        type="range"
-                        aria-label={`${meta.name} slider`}
-                        min={meta.min_mm}
-                        max={meta.max_mm}
-                        step={meta.step_mm}
-                        value={val}
-                        onChange={(e) => setParam(meta.name, parseFloat(e.target.value))}
-                      />
-
-                      <input
-                        type="number"
-                        aria-label={`${meta.name} value`}
-                        min={meta.min_mm}
-                        max={meta.max_mm}
-                        step={meta.step_mm}
-                        value={val.toFixed(4)}
-                        onChange={(e) => {
-                          const v = parseFloat(e.target.value);
-                          if (Number.isFinite(v)) setParam(meta.name, v);
-                        }}
-                      />
-                    </div>
-                  );
-                })}
+                {items.map((meta) => (
+                  <ParameterRow
+                    key={meta.name}
+                    meta={meta}
+                    onHoverRow={handleHoverRow}
+                    registerRowRef={registerRowRef}
+                  />
+                ))}
               </div>
             );
           })}
@@ -200,4 +240,4 @@ export function ParameterPanel({ isFetching, onRunPredict, compact = false }: Pa
       )}
     </div>
   );
-}
+});

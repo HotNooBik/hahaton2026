@@ -108,17 +108,28 @@ export interface TransmissionZeros {
 /** Фаза в градусах; `null` — разрыв на скачке ±180° (линия не соединяется). */
 export type PhaseSeries = (number | null)[];
 
+/** Ряд амплитуд — обычный массив (HTTP) или zero-copy Float32Array (бинарный WebSocket). */
+export type NumericSeries = number[] | Float32Array;
+
+export interface WarmupResponse {
+  status: string;
+  model_id: string;
+  already_loaded: boolean;
+  warmup_ms: number;
+}
+
 export interface PredictRequest {
   model_id: string | null;
   params: ParamValues;
   check_bounds?: boolean;
+  compact?: boolean;
 }
 
 export interface PredictResponse {
   f_ghz: number[];
-  s11_db: number[];
-  s21_db: number[];
-  s22_db: number[];
+  s11_db: NumericSeries;
+  s21_db: NumericSeries;
+  s22_db: NumericSeries;
   s11_phase_deg: PhaseSeries;
   s21_phase_deg: PhaseSeries;
   s22_phase_deg: PhaseSeries;
@@ -131,6 +142,7 @@ export interface PredictResponse {
   model_id: string;
   model_display_name: string;
   model_arch: string;
+  cached?: boolean;
 }
 
 export interface HistoryRow {

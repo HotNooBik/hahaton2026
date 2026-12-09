@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useRef, useState, type PointerEvent } from 'react';
+import { Suspense, lazy, memo, useEffect, useRef, useState, type PointerEvent } from 'react';
 
 import type { PredictResponse } from '@/api/types';
 import { ErrorBoundary } from '@/components/layout/ErrorBoundary';
@@ -21,7 +21,154 @@ const PRESET_OPTIONS: { id: CameraPreset; label: string }[] = [
   { id: 'front', label: 'С торца' },
 ];
 
-export function Filter3DViewport({ compact = false, prediction }: Filter3DViewportProps) {
+const HoverTooltip = memo(function HoverTooltip({ pointerPos }: { pointerPos: { x: number; y: number } }) {
+  const hoveredElement = useSimulatorStore((s) => s.hoveredElement);
+  const paramName = hoveredElement?.paramName ?? '';
+  const hoveredMeta = useSimulatorStore((s) =>
+    hoveredElement ? s.paramMetas.find((m) => m.name === hoveredElement.paramName) : undefined,
+  );
+  const hoveredVal = useSimulatorStore((s) => (paramName ? (s.params[paramName] ?? 0) : 0));
+  const hoveredBase = useSimulatorStore((s) => (paramName ? (s.base[paramName] ?? 0) : 0));
+
+  if (!hoveredElement) return null;
+
+  const hoveredDelta = hoveredVal - hoveredBase;
+  const hoveredPct = hoveredMeta
+    ? Math.max(0, Math.min(100, ((hoveredVal - hoveredMeta.min_mm) / (hoveredMeta.max_mm - hoveredMeta.min_mm)) * 100))
+    : 50;
+
+  return (
+    <div
+      className="cad-tooltip"
+      style={{
+        left: pointerPos.x,
+        top: pointerPos.y,
+      }}
+    >
+      <div className="cad-tooltip-title">{hoveredElement.titleRu}</div>
+      <div className="cad-tooltip-sub">
+        <span className="mono" style={{ color: 'var(--s21)' }}>
+          {hoveredElement.paramName}
+        </span>
+        {hoveredMeta ? ` · ${hoveredMeta.label_ru}` : ''}
+      </div>
+      {hoveredElement.subtitleRu ? (
+        <div className="muted" style={{ fontSize: 11, marginTop: 2 }}>
+          {hoveredElement.subtitleRu}
+        </div>
+      ) : null}
+
+      <div className="cad-tooltip-grid">
+        <span className="muted">Введено:</span>
+        <span className="mono" style={{ fontWeight: 700 }}>
+          {hoveredVal.toFixed(4)} мм
+        </span>
+        <span className="muted">Базовое:</span>
+        <span className="mono">{hoveredBase.toFixed(4)} мм</span>
+        <span className="muted">Отклонение Δ:</span>
+        <span className={`mono ${deltaCssClass(hoveredDelta)}`} style={{ fontWeight: 700 }}>
+          {formatDeltaUm(hoveredDelta)}
+        </span>
+      </div>
+
+      <div className="cad-tooltip-bar" aria-hidden="true">
+        <div className="cad-tooltip-bar-center" />
+        <div
+          className="cad-tooltip-bar-dot"
+          style={{
+            left: `${hoveredPct}%`,
+            background: deltaCssColor(hoveredDelta),
+          }}
+        />
+      </div>
+      <div className="muted" style={{ fontSize: 10.5, marginTop: 6 }}>
+        Клик — выбрать параметр для редактирования
+      </div>
+    </div>
+  );
+});
+
+const FullscreenInspector = memo(function FullscreenInspector({
+  prediction,
+}: {
+  prediction?: PredictResponse | null;
+}) {
+  const [inspectorOpen, setInspectorOpen] = useState(true);
+  const activeParam = useSimulatorStore((s) => s.activeParam);
+  const activeMeta = useSimulatorStore((s) => s.paramMetas.find((m) => m.name === activeParam));
+  const activeVal = useSimulatorStore((s) => s.params[activeParam] ?? activeMeta?.base_mm ?? 0);
+  const activeBase = useSimulatorStore((s) => s.base[activeParam] ?? activeMeta?.base_mm ?? activeVal);
+  const setParam = useSimulatorStore((s) => s.setParam);
+  const requestParamSweep = useSimulatorStore((s) => s.requestParamSweep);
+
+  const activeDelta = activeVal - activeBase;
+
+  return (
+    <div className="cad-fs-inspector">
+      <div className="row-wrap" style={{ justifyContent: 'space-between', marginBottom: inspectorOpen ? 8 : 0 }}>
+        <span className="mono" style={{ fontSize: 12, fontWeight: 650, color: 'var(--s21)' }}>
+          Инспектор: {activeParam}
+        </span>
+        <div className="row-wrap" style={{ gap: 6 }}>
+          {prediction ? (
+            <span className="badge mono" style={{ fontSize: 10.5 }}>
+              |S₂₁| {prediction.s21_f0_db.toFixed(2)} дБ · TZ {prediction.transmission_zeros.left.length}/
+              {prediction.transmission_zeros.right.length}
+            </span>
+          ) : null}
+          <button
+            type="button"
+            className="pill"
+            style={{ padding: '2px 7px', fontSize: 11 }}
+            onClick={() => setInspectorOpen((v) => !v)}
+          >
+            {inspectorOpen ? 'Свернуть' : 'Открыть'}
+          </button>
+        </div>
+      </div>
+
+      {inspectorOpen && activeMeta ? (
+        <div className="stack" style={{ gap: 6 }}>
+          <div className="muted" style={{ fontSize: 11 }}>
+            {activeMeta.label_ru}
+          </div>
+          <div className="row-wrap" style={{ justifyContent: 'space-between', fontSize: 12 }}>
+            <span className="mono">{activeVal.toFixed(4)} мм</span>
+            <span className={`mono ${deltaCssClass(activeDelta)}`}>{formatDeltaUm(activeDelta)}</span>
+          </div>
+          <input
+            type="range"
+            min={activeMeta.min_mm}
+            max={activeMeta.max_mm}
+            step={activeMeta.step_mm}
+            value={activeVal}
+            onPointerDown={() => requestParamSweep(activeParam)}
+            onFocus={() => requestParamSweep(activeParam)}
+            onChange={(e) => setParam(activeParam, parseFloat(e.target.value))}
+          />
+          <input
+            type="number"
+            min={activeMeta.min_mm}
+            max={activeMeta.max_mm}
+            step={activeMeta.step_mm}
+            value={activeVal.toFixed(4)}
+            onPointerDown={() => requestParamSweep(activeParam)}
+            onFocus={() => requestParamSweep(activeParam)}
+            onChange={(e) => {
+              const v = parseFloat(e.target.value);
+              if (Number.isFinite(v)) setParam(activeParam, v);
+            }}
+          />
+        </div>
+      ) : null}
+    </div>
+  );
+});
+
+export const Filter3DViewport = memo(function Filter3DViewport({
+  compact = false,
+  prediction,
+}: Filter3DViewportProps) {
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const [preset, setPreset] = useState<CameraPreset>('iso');
   const [resetNonce, setResetNonce] = useState(0);
@@ -29,18 +176,11 @@ export function Filter3DViewport({ compact = false, prediction }: Filter3DViewpo
   const [pointerPos, setPointerPos] = useState<{ x: number; y: number }>({ x: 16, y: 16 });
   const [isNativeFs, setIsNativeFs] = useState(false);
   const [isFallbackFs, setIsFallbackFs] = useState(false);
-  const [inspectorOpen, setInspectorOpen] = useState(true);
 
-  const hoveredElement = useSimulatorStore((s) => s.hoveredElement);
-  const params = useSimulatorStore((s) => s.params);
-  const base = useSimulatorStore((s) => s.base);
-  const paramMetas = useSimulatorStore((s) => s.paramMetas);
-  const activeParam = useSimulatorStore((s) => s.activeParam);
   const exag = useSimulatorStore((s) => s.exag);
   const xray = useSimulatorStore((s) => s.xray);
   const setExag = useSimulatorStore((s) => s.setExag);
   const setXray = useSimulatorStore((s) => s.setXray);
-  const setParam = useSimulatorStore((s) => s.setParam);
   const setHoveredElement = useSimulatorStore((s) => s.setHoveredElement);
 
   const isFullscreen = isNativeFs || isFallbackFs;
@@ -90,6 +230,7 @@ export function Filter3DViewport({ compact = false, prediction }: Filter3DViewpo
   };
 
   const handlePointerMove = (e: PointerEvent<HTMLDivElement>) => {
+    if (!hoveringInteractive) return;
     const el = viewportRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
@@ -107,19 +248,6 @@ export function Filter3DViewport({ compact = false, prediction }: Filter3DViewpo
     setPreset('iso');
     setResetNonce((n) => n + 1);
   };
-
-  const hoveredMeta = hoveredElement ? paramMetas.find((m) => m.name === hoveredElement.paramName) : undefined;
-  const hoveredVal = hoveredElement ? (params[hoveredElement.paramName] ?? 0) : 0;
-  const hoveredBase = hoveredElement ? (base[hoveredElement.paramName] ?? hoveredVal) : 0;
-  const hoveredDelta = hoveredVal - hoveredBase;
-  const hoveredPct = hoveredMeta
-    ? Math.max(0, Math.min(100, ((hoveredVal - hoveredMeta.min_mm) / (hoveredMeta.max_mm - hoveredMeta.min_mm)) * 100))
-    : 50;
-
-  const activeMeta = paramMetas.find((m) => m.name === activeParam);
-  const activeVal = params[activeParam] ?? activeMeta?.base_mm ?? 0;
-  const activeBase = base[activeParam] ?? activeMeta?.base_mm ?? activeVal;
-  const activeDelta = activeVal - activeBase;
 
   return (
     <div
@@ -159,7 +287,6 @@ export function Filter3DViewport({ compact = false, prediction }: Filter3DViewpo
         </Suspense>
       </ErrorBoundary>
 
-      {/* Верхняя панель управления в обычном режиме */}
       {!isFullscreen ? (
         <div
           className="row-wrap"
@@ -199,7 +326,6 @@ export function Filter3DViewport({ compact = false, prediction }: Filter3DViewpo
         </div>
       ) : null}
 
-      {/* Fullscreen HUD (при полном экране) */}
       {isFullscreen ? (
         <div className="cad-fs-hud">
           <div className="row-wrap" style={{ gap: 6 }}>
@@ -255,118 +381,12 @@ export function Filter3DViewport({ compact = false, prediction }: Filter3DViewpo
         </div>
       ) : null}
 
-      {/* Всплывающая подсказка при наведении на элемент фильтра */}
-      {hoveredElement ? (
-        <div
-          className="cad-tooltip"
-          style={{
-            left: pointerPos.x,
-            top: pointerPos.y,
-          }}
-        >
-          <div className="cad-tooltip-title">{hoveredElement.titleRu}</div>
-          <div className="cad-tooltip-sub">
-            <span className="mono" style={{ color: 'var(--s21)' }}>
-              {hoveredElement.paramName}
-            </span>
-            {hoveredMeta ? ` · ${hoveredMeta.label_ru}` : ''}
-          </div>
-          {hoveredElement.subtitleRu ? (
-            <div className="muted" style={{ fontSize: 11, marginTop: 2 }}>
-              {hoveredElement.subtitleRu}
-            </div>
-          ) : null}
-
-          <div className="cad-tooltip-grid">
-            <span className="muted">Введено:</span>
-            <span className="mono" style={{ fontWeight: 700 }}>
-              {hoveredVal.toFixed(4)} мм
-            </span>
-            <span className="muted">Базовое:</span>
-            <span className="mono">{hoveredBase.toFixed(4)} мм</span>
-            <span className="muted">Отклонение Δ:</span>
-            <span className={`mono ${deltaCssClass(hoveredDelta)}`} style={{ fontWeight: 700 }}>
-              {formatDeltaUm(hoveredDelta)}
-            </span>
-          </div>
-
-          <div className="cad-tooltip-bar" aria-hidden="true">
-            <div className="cad-tooltip-bar-center" />
-            <div
-              className="cad-tooltip-bar-dot"
-              style={{
-                left: `${hoveredPct}%`,
-                background: deltaCssColor(hoveredDelta),
-              }}
-            />
-          </div>
-          <div className="muted" style={{ fontSize: 10.5, marginTop: 6 }}>
-            Клик — выбрать параметр для редактирования
-          </div>
-        </div>
-      ) : null}
-
-      {/* Быстрый инспектор активного элемента в полноэкранном режиме */}
-      {isFullscreen ? (
-        <div className="cad-fs-inspector">
-          <div className="row-wrap" style={{ justifyContent: 'space-between', marginBottom: inspectorOpen ? 8 : 0 }}>
-            <span className="mono" style={{ fontSize: 12, fontWeight: 650, color: 'var(--s21)' }}>
-              Инспектор: {activeParam}
-            </span>
-            <div className="row-wrap" style={{ gap: 6 }}>
-              {prediction ? (
-                <span className="badge mono" style={{ fontSize: 10.5 }}>
-                  |S₂₁| {prediction.s21_f0_db.toFixed(2)} дБ · TZ {prediction.transmission_zeros.left.length}/
-                  {prediction.transmission_zeros.right.length}
-                </span>
-              ) : null}
-              <button
-                type="button"
-                className="pill"
-                style={{ padding: '2px 7px', fontSize: 11 }}
-                onClick={() => setInspectorOpen((v) => !v)}
-              >
-                {inspectorOpen ? 'Свернуть' : 'Открыть'}
-              </button>
-            </div>
-          </div>
-
-          {inspectorOpen && activeMeta ? (
-            <div className="stack" style={{ gap: 6 }}>
-              <div className="muted" style={{ fontSize: 11 }}>
-                {activeMeta.label_ru}
-              </div>
-              <div className="row-wrap" style={{ justifyContent: 'space-between', fontSize: 12 }}>
-                <span className="mono">{activeVal.toFixed(4)} мм</span>
-                <span className={`mono ${deltaCssClass(activeDelta)}`}>{formatDeltaUm(activeDelta)}</span>
-              </div>
-              <input
-                type="range"
-                min={activeMeta.min_mm}
-                max={activeMeta.max_mm}
-                step={activeMeta.step_mm}
-                value={activeVal}
-                onChange={(e) => setParam(activeParam, parseFloat(e.target.value))}
-              />
-              <input
-                type="number"
-                min={activeMeta.min_mm}
-                max={activeMeta.max_mm}
-                step={activeMeta.step_mm}
-                value={activeVal.toFixed(4)}
-                onChange={(e) => {
-                  const v = parseFloat(e.target.value);
-                  if (Number.isFinite(v)) setParam(activeParam, v);
-                }}
-              />
-            </div>
-          ) : null}
-        </div>
-      ) : null}
+      <HoverTooltip pointerPos={pointerPos} />
+      {isFullscreen ? <FullscreenInspector prediction={prediction} /> : null}
 
       <div className="cad-hint">
         ЛКМ — вращение · ПКМ — сдвиг · Колесо — зум · Наведите на элемент · Синий: −Δ · Красный: +Δ
       </div>
     </div>
   );
-}
+});

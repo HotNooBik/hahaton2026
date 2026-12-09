@@ -6,11 +6,23 @@ import type {
   EvalSamplesResponse,
   EvalSplit,
   ModelsResponse,
+  ParamValues,
   PredictRequest,
   PredictResponse,
   ReloadModelsResponse,
   TrainingSummary,
+  WarmupResponse,
 } from './types';
+
+export interface PredictSweepRequestBody {
+  model_id?: string | null;
+  compare_model_id?: string | null;
+  params: ParamValues;
+  param_name: string;
+  step_mm?: number;
+  radius_steps?: number | null;
+  check_bounds?: boolean;
+}
 
 /** Все HTTP-вызовы бэкенда. Компоненты не вызывают fetch напрямую — только через `api` и хуки из `queries.ts`. */
 export const api = {
@@ -20,8 +32,18 @@ export const api = {
 
   reloadModels: () => requestJson<ReloadModelsResponse>('/api/models/reload', { method: 'POST' }),
 
+  warmupModel: (modelId: string, signal?: AbortSignal) =>
+    requestJson<WarmupResponse>(`/api/models/${encodeURIComponent(modelId)}/warmup`, { method: 'POST', signal }),
+
   predict: (body: PredictRequest, signal?: AbortSignal) =>
     requestJson<PredictResponse>('/api/predict', { method: 'POST', body, signal }),
+
+  prefetchSweep: (body: PredictSweepRequestBody, signal?: AbortSignal) =>
+    requestJson<{ status: string; param_name: string; total_points: number }>('/api/predict/sweep', {
+      method: 'POST',
+      body,
+      signal,
+    }),
 
   getTrainingSummary: (modelId: string | null, signal?: AbortSignal) =>
     requestJson<TrainingSummary>(`/api/training-summary${buildQuery({ model_id: modelId })}`, { signal }),
@@ -33,7 +55,8 @@ export const api = {
     ),
 
   getEvalSample: (sampleId: number, modelId: string | null, split: EvalSplit, signal?: AbortSignal) =>
-    requestJson<EvalSampleDetail>(`/api/eval/sample/${sampleId}${buildQuery({ model_id: modelId, split })}`, {
-      signal,
-    }),
+    requestJson<EvalSampleDetail>(
+      `/api/eval/sample/${sampleId}${buildQuery({ model_id: modelId, split, compact: 1 })}`,
+      { signal },
+    ),
 };

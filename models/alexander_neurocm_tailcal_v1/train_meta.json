@@ -1,0 +1,49 @@
+{
+  "model_id": "alexander_neurocm_tailcal_v1",
+  "display_name": "FastNeuroCM + Tail Calibration v1",
+  "author": "alexander",
+  "model_type": "hybrid",
+  "architecture": "Fast Neuro-CM + tail amplitude Ridge/MLP + tail phase Ridge",
+  "description": "Frozen FastNeuroCM/POD base with out-of-fold amplitude and separate phase corrections in the far stopband.",
+  "fold": "fold_0",
+  "seed": 42,
+  "train_time_sec": 292.7,
+  "n_params": 6685333,
+  "created_at": "2026-12-09T10:46:12+00:00",
+  "hardware": {
+    "hostname": "hotnoob-pc",
+    "os": "Linux-7.3.7-arch1-1-x86_64-with-glibc2.44",
+    "cpu_model": "Intel(R) Core(TM) i7-14700KF",
+    "cpu_cores": 28,
+    "ram_gb": 31.12,
+    "python_version": "3.14.10",
+    "numpy_version": "2.5.5",
+    "torch_version": "2.15.0+cu132",
+    "cuda_version": "13.2",
+    "gpu_name": "NVIDIA GeForce RTX 5060 Ti",
+    "gpu_vram_gb": 15.53
+  },
+  "extra": {
+    "parent_model_id": "server_neurocm_pod_tabm_v1",
+    "oof_folds": 3,
+    "oof_samples": 4000,
+    "amplitude_pca_rank": 48,
+    "phase_pca_rank": 10,
+    "expert_optimization_seconds": 292.7,
+    "training_time_scope": "Logged expert optimization stages",
+    "neural_calibration_parameters": 10032,
+    "training_history": {
+      "curve_source_model_id": "server_neurocm_pod_tabm_v1",
+      "curve_scope": "Training of the frozen FastNeuroCM/POD-TabM checkpoint",
+      "curve_split": "fold_0 val",
+      "curve_epochs": 690,
+      "expert_loss_history": "expert_training_history.json",
+      "expert_loss_points": 56,
+      "calibration_final_metrics": "prototype_metrics.json"
+    },
+    "correction_frequency_hz": [
+      12680000000.0,
+      12780000000.0
+    ]
+  }
+}

@@ -37,6 +37,10 @@ class PredictRequest(BaseModel):
         default=True,
         description="Проверять допуск ±0.05 мм относительно базовых значений.",
     )
+    compact: bool = Field(
+        default=False,
+        description="Компактный ответ для живого UI: без f_ghz и *_mag, с округлением кривых.",
+    )
 
     @model_validator(mode="after")
     def _validate_inputs(self) -> "PredictRequest":
@@ -55,6 +59,19 @@ class PredictRequest(BaseModel):
             return [float(v) for v in self.geometry_mm]
         assert self.params is not None
         return [float(self.params[name]) for name in ref.PARAMETER_NAMES]
+
+
+class PredictSweepRequest(PredictRequest):
+    compare_model_id: str | None = Field(
+        default=None,
+        description="Необязательная вторая модель для фонового прогрева в режиме сравнения.",
+    )
+    param_name: str = Field(
+        ...,
+        description="Имя геометрического параметра, по всему диапазону которого выполняется sweep.",
+    )
+    step_mm: float = Field(default=0.0005, gt=0.0)
+    radius_steps: int | None = Field(default=None, ge=1, le=400)
 
 
 class TransmissionZeroPoint(BaseModel):

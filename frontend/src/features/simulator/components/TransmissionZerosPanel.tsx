@@ -1,3 +1,5 @@
+import { memo } from 'react';
+
 import type { PredictResponse, TransmissionZero } from '@/api/types';
 import { Badge } from '@/components/ui/Badge';
 import { findNearestTzDiffMhz, type TzSide } from '@/domain/sparamMetrics';
@@ -8,7 +10,10 @@ interface TransmissionZerosPanelProps {
   comparePrediction: PredictResponse | null;
 }
 
-export function TransmissionZerosPanel({ prediction, comparePrediction }: TransmissionZerosPanelProps) {
+export const TransmissionZerosPanel = memo(function TransmissionZerosPanel({
+  prediction,
+  comparePrediction,
+}: TransmissionZerosPanelProps) {
   const highlightedTz = useSimulatorStore((s) => s.highlightedTz);
   const customXRange = useSimulatorStore((s) => s.customXRange);
   const setHighlightedTz = useSimulatorStore((s) => s.setHighlightedTz);
@@ -137,4 +142,4 @@ export function TransmissionZerosPanel({ prediction, comparePrediction }: Transm
       )}
     </aside>
   );
-}
+});

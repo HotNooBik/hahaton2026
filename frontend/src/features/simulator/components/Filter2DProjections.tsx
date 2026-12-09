@@ -15,6 +15,7 @@ export function Filter2DProjections() {
   const exag = useSimulatorStore((s) => s.exag);
   const activeParam = useSimulatorStore((s) => s.activeParam);
   const setActiveParam = useSimulatorStore((s) => s.setActiveParam);
+  const requestParamSweep = useSimulatorStore((s) => s.requestParamSweep);
 
   if (!initialized) {
     return <div className="skeleton" style={{ height: 320 }} />;
@@ -76,7 +77,7 @@ export function Filter2DProjections() {
                 key={name}
                 className="svg-interactive"
                 onMouseEnter={() => setActiveParam(name)}
-                onClick={() => setActiveParam(name)}
+                onClick={() => requestParamSweep(name)}
               >
                 <rect x={xStart} y={row1Y} width={wPx} height={rowH} fill={fill} stroke={stroke} strokeWidth={isAct ? 2.4 : 1.3} />
                 <text x={xStart + wPx / 2} y={row1Y + 22} textAnchor="middle" fill="#f8fafc" fontSize={12} fontWeight={700}>
@@ -109,7 +110,7 @@ export function Filter2DProjections() {
               <g
                 className="svg-interactive"
                 onMouseEnter={() => setActiveParam('iris_h67')}
-                onClick={() => setActiveParam('iris_h67')}
+                onClick={() => requestParamSweep('iris_h67')}
               >
                 <rect
                   x={endX - 3}
@@ -135,7 +136,7 @@ export function Filter2DProjections() {
                 key={c.name}
                 className="svg-interactive"
                 onMouseEnter={() => setActiveParam(c.name)}
-                onClick={() => setActiveParam(c.name)}
+                onClick={() => requestParamSweep(c.name)}
               >
                 <rect x={cx - 12} y={row1Y + rowH} width={24} height={wallGap} fill={col} rx={2} />
                 <text x={cx} y={row1Y + rowH + 11} textAnchor="middle" fill="#090f1d" fontSize={9} fontWeight={700}>
@@ -155,7 +156,7 @@ export function Filter2DProjections() {
                 key={name}
                 className="svg-interactive"
                 onMouseEnter={() => setActiveParam(name)}
-                onClick={() => setActiveParam(name)}
+                onClick={() => requestParamSweep(name)}
               >
                 <line x1={ix} y1={row1Y - 6} x2={ix} y2={row1Y + rowH + 4} stroke={col} strokeWidth={act ? 3.5 : 2} />
                 <text
@@ -198,7 +199,7 @@ export function Filter2DProjections() {
                 key={name}
                 className="svg-interactive"
                 onMouseEnter={() => setActiveParam(name)}
-                onClick={() => setActiveParam(name)}
+                onClick={() => requestParamSweep(name)}
               >
                 <rect x={sx - 3} y={zTop} width={6} height={wallPx} fill={col} />
                 <rect x={sx - 3} y={zTop + zH - wallPx} width={6} height={wallPx} fill={col} />
@@ -240,7 +241,7 @@ export function Filter2DProjections() {
                 fontFamily="monospace"
                 className="svg-interactive"
                 onMouseEnter={() => setActiveParam(cn)}
-                onClick={() => setActiveParam(cn)}
+                onClick={() => requestParamSweep(cn)}
               >
                 {cn}: {(params[cn] ?? 0).toFixed(3)} мм ({formatDeltaUm(dMm)})
               </text>

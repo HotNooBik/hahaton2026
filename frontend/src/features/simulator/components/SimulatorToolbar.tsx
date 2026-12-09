@@ -1,14 +1,17 @@
 import type { ModelEntry } from '@/api/types';
+import { Badge } from '@/components/ui/Badge';
 import { formatModelOptionLabel } from '@/domain/formatting';
+import type { PredictTransport } from '@/features/simulator/hooks/useLivePrediction';
 import { useSimulatorStore } from '@/store/simulatorStore';
 
 interface SimulatorToolbarProps {
   models: ModelEntry[];
   isReloading: boolean;
+  transport: PredictTransport;
   onReloadModels: () => void;
 }
 
-export function SimulatorToolbar({ models, isReloading, onReloadModels }: SimulatorToolbarProps) {
+export function SimulatorToolbar({ models, isReloading, transport, onReloadModels }: SimulatorToolbarProps) {
   const selectedModelId = useSimulatorStore((s) => s.selectedModelId);
   const compareModelId = useSimulatorStore((s) => s.compareModelId);
   const layoutMode = useSimulatorStore((s) => s.layoutMode);
@@ -79,6 +82,17 @@ export function SimulatorToolbar({ models, isReloading, onReloadModels }: Simula
         >
           {isReloading ? '↻ …' : '↻ Обновить'}
         </button>
+
+        <Badge
+          className={transport === 'ws' ? 'badge-go' : undefined}
+          title={
+            transport === 'ws'
+              ? 'Бинарный WebSocket (/ws/predict) активен'
+              : 'Резервный HTTP режим (/api/predict)'
+          }
+        >
+          {transport === 'ws' ? '● WS' : '○ HTTP'}
+        </Badge>
       </div>
     </div>
   );

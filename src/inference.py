@@ -41,15 +41,17 @@ def max_sigma_max_np(s: np.ndarray) -> float:
     return float(np.max(smax))
 
 
-def phase_deg_with_breaks(z: np.ndarray) -> list[float | None]:
+def phase_deg_with_breaks(z: np.ndarray, *, decimals: int | None = None) -> list[float | None]:
     """Convert complex 1D array to phase in degrees, breaking ±180° wraps with None."""
     deg = np.angle(z, deg=True)
-    out: list[float | None] = [float(deg[0])]
-    for i in range(1, len(deg)):
-        if abs(float(deg[i] - deg[i - 1])) > 180.0:
-            out.append(None)
-        else:
-            out.append(float(deg[i]))
+    if len(deg) == 0:
+        return []
+    jumps = np.flatnonzero(np.abs(np.diff(deg)) > 180.0) + 1
+    if decimals is not None:
+        deg = np.round(deg, decimals)
+    out: list[float | None] = deg.tolist()
+    for idx in jumps:
+        out[int(idx)] = None
     return out
 
 

@@ -17,3 +17,19 @@ MODELS_DIR = Path(os.getenv("MODELS_DIR", str(PROJECT_ROOT / "models")))
 FOLD0_DIR = ARTIFACTS_DIR / "fold0"
 
 ALLOW_TEST_EVAL = os.getenv("ALLOW_TEST_EVAL", "false").lower() == "true"
+
+
+def _parse_optional_int(env_name: str, default: int | None) -> int | None:
+    raw = os.getenv(env_name)
+    if raw is None:
+        return default
+    cleaned = raw.strip().lower()
+    if cleaned in ("", "none", "unlimited", "0", "-1"):
+        return None
+    return int(cleaned)
+
+
+MAX_LOADED_MODELS = _parse_optional_int("MAX_LOADED_MODELS", None)
+MAX_PRED_CACHE = _parse_optional_int("MAX_PRED_CACHE", None)
+PREDICT_CACHE_MAX_MB = max(1, int(os.getenv("PREDICT_CACHE_MAX_MB", "2048")))
+PREDICT_CACHE_SIZE = _parse_optional_int("PREDICT_CACHE_SIZE", None)

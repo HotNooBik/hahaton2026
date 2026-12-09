@@ -153,15 +153,15 @@ class ModelRegistry:
     def __init__(
         self,
         models_dir: Path | str = PROJECT_ROOT / "models",
-        max_loaded: int = 4,
-        max_pred_cache: int = 3,
-        min_scan_interval_sec: float = 0.5,
+        max_loaded: int | None = None,
+        max_pred_cache: int | None = None,
+        min_scan_interval_sec: float = 2.0,
     ) -> None:
         self.models_dir = Path(models_dir)
         if not self.models_dir.is_absolute():
             self.models_dir = PROJECT_ROOT / self.models_dir
-        self.max_loaded = max_loaded
-        self.max_pred_cache = max_pred_cache
+        self.max_loaded = max_loaded if (max_loaded is None or max_loaded > 0) else None
+        self.max_pred_cache = max_pred_cache if (max_pred_cache is None or max_pred_cache > 0) else None
         self.min_scan_interval_sec = float(min_scan_interval_sec)
 
         self._lock = threading.RLock()
@@ -170,6 +170,9 @@ class ModelRegistry:
         self._entries: dict[str, dict] = {}
         self._loaded: OrderedDict[str, BaseSurrogateModel] = OrderedDict()
         self._val_preds: OrderedDict[str, np.ndarray] = OrderedDict()
+        self._diagnostics_cache: dict[str, dict] = {}
+        self._history_cache: dict[str, list[dict] | None] = {}
+        self._model_card_cache: dict[str, str | None] = {}
         self._last_scan_ts: float = 0.0
         self._version: str = ""
         self.sync(force=True)
@@ -257,6 +260,9 @@ class ModelRegistry:
                 self._entries.clear()
                 self._loaded.clear()
                 self._val_preds.clear()
+                self._diagnostics_cache.clear()
+                self._history_cache.clear()
+                self._model_card_cache.clear()
                 self._dir_fingerprints.clear()
                 self._parsed_by_dir.clear()
                 self._version = _short_hash(())
@@ -302,6 +308,9 @@ class ModelRegistry:
                     old_mid = old_entry["model_id"]
                     self._loaded.pop(old_mid, None)
                     self._val_preds.pop(old_mid, None)
+                    self._diagnostics_cache.pop(old_mid, None)
+                    self._history_cache.pop(old_mid, None)
+                    self._model_card_cache.pop(old_mid, None)
                     _evict_model_modules(old_mid)
                 if dir_name in removed_dirs:
                     self._parsed_by_dir.pop(dir_name, None)
@@ -374,6 +383,34 @@ class ModelRegistry:
                     return mid
             return next(iter(self._entries))
 
+    def is_model_loaded(self, model_id: str) -> bool:
+        with self._lock:
+            return model_id in self._loaded
+
+    def warmup_model(
+        self,
+        model_id: str | None = None,
+        sample_x: np.ndarray | list[float] | None = None,
+    ) -> tuple[str, bool, float]:
+        """Load model into memory (if not cached) and optionally run 1 warmup forward pass."""
+        t0 = time.perf_counter()
+        with self._lock:
+            mid = model_id or self.get_best_model_id()
+            was_loaded = mid in self._loaded
+        model = self.get_model(mid)
+        if not was_loaded and sample_x is not None:
+            model.predict(sample_x)
+            if model.device == "cuda":
+                try:
+                    import torch
+
+                    if torch.cuda.is_available():
+                        torch.cuda.synchronize()
+                except ImportError:
+                    pass
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        return mid, was_loaded, elapsed_ms
+
     def get_model(self, model_id: str | None = None, device: str = "auto") -> BaseSurrogateModel:
         with self._lock:
             mid = model_id or self.get_best_model_id()
@@ -384,61 +421,103 @@ class ModelRegistry:
 
             model = load_model_from_dir(Path(entry["model_dir"]), device=device)
             self._loaded[mid] = model
-            while len(self._loaded) > self.max_loaded:
-                self._loaded.popitem(last=False)
+            if self.max_loaded is not None:
+                while len(self._loaded) > self.max_loaded:
+                    self._loaded.popitem(last=False)
             return model
 
     def get_diagnostics(self, model_id: str | None = None) -> dict:
         with self._lock:
             mid = model_id or self.get_best_model_id()
+            if mid in self._diagnostics_cache:
+                return self._diagnostics_cache[mid]
             entry = self.get_entry(mid)
+            entry_ver = entry.get("version")
             diag_path = Path(entry["model_dir"]) / "eval_diagnostics.json"
-            if not diag_path.exists():
-                raise FileNotFoundError(f"eval_diagnostics.json missing for model '{mid}'. Run src/evaluate_model.py.")
-            diag = _safe_read_json(diag_path)
-            if diag is None:
-                raise FileNotFoundError(f"eval_diagnostics.json unreadable for model '{mid}'.")
+
+        if not diag_path.exists():
+            raise FileNotFoundError(f"eval_diagnostics.json missing for model '{mid}'. Run src/evaluate_model.py.")
+        diag = _safe_read_json(diag_path)
+        if diag is None:
+            raise FileNotFoundError(f"eval_diagnostics.json unreadable for model '{mid}'.")
+
+        with self._lock:
+            cur_entry = self._entries.get(mid)
+            if cur_entry is not None and cur_entry.get("version") == entry_ver:
+                self._diagnostics_cache[mid] = diag
             return diag
 
     def get_history(self, model_id: str | None = None) -> list[dict] | None:
         with self._lock:
             mid = model_id or self.get_best_model_id()
+            if mid in self._history_cache:
+                return self._history_cache[mid]
             entry = self.get_entry(mid)
+            entry_ver = entry.get("version")
             hist_path = Path(entry["model_dir"]) / "history.json"
-            if not hist_path.exists():
-                return None
+
+        if not hist_path.exists():
+            parsed: list[dict] | None = None
+        else:
             try:
                 data = json.loads(hist_path.read_text(encoding="utf-8"))
-                return data if isinstance(data, list) else None
+                parsed = data if isinstance(data, list) else None
             except (OSError, json.JSONDecodeError, ValueError) as exc:
                 logger.warning("Failed to parse history.json for '%s': %s", mid, exc)
                 return None
 
+        with self._lock:
+            cur_entry = self._entries.get(mid)
+            if cur_entry is not None and cur_entry.get("version") == entry_ver:
+                self._history_cache[mid] = parsed
+            return parsed
+
     def get_model_card(self, model_id: str | None = None) -> str | None:
         with self._lock:
             mid = model_id or self.get_best_model_id()
+            if mid in self._model_card_cache:
+                return self._model_card_cache[mid]
             entry = self.get_entry(mid)
+            entry_ver = entry.get("version")
             card_path = Path(entry["model_dir"]) / "MODEL_CARD.md"
-            if not card_path.exists():
-                return None
+
+        if not card_path.exists():
+            text: str | None = None
+        else:
             try:
-                return card_path.read_text(encoding="utf-8")
+                text = card_path.read_text(encoding="utf-8")
             except OSError:
                 return None
+
+        with self._lock:
+            cur_entry = self._entries.get(mid)
+            if cur_entry is not None and cur_entry.get("version") == entry_ver:
+                self._model_card_cache[mid] = text
+            return text
 
     def get_val_predictions(self, model_id: str | None = None) -> np.ndarray:
         with self._lock:
             mid = model_id or self.get_best_model_id()
-            entry = self.get_entry(mid)
             if mid in self._val_preds:
                 self._val_preds.move_to_end(mid)
                 return self._val_preds[mid]
+            entry = self.get_entry(mid)
+            entry_ver = entry.get("version")
             preds_path = Path(entry["model_dir"]) / "val_predictions.npz"
-            if not preds_path.exists():
-                raise FileNotFoundError(f"val_predictions.npz missing for model '{mid}'. Run src/evaluate_model.py.")
-            with np.load(preds_path) as vp:
-                s_pred = vp["S_pred"].copy()
-            self._val_preds[mid] = s_pred
-            while len(self._val_preds) > self.max_pred_cache:
-                self._val_preds.popitem(last=False)
+
+        if not preds_path.exists():
+            raise FileNotFoundError(f"val_predictions.npz missing for model '{mid}'. Run src/evaluate_model.py.")
+        with np.load(preds_path) as vp:
+            s_pred = vp["S_pred"].astype(np.complex64, copy=True)
+
+        with self._lock:
+            cur_entry = self._entries.get(mid)
+            if cur_entry is not None and cur_entry.get("version") == entry_ver:
+                if mid in self._val_preds:
+                    self._val_preds.move_to_end(mid)
+                    return self._val_preds[mid]
+                self._val_preds[mid] = s_pred
+                if self.max_pred_cache is not None:
+                    while len(self._val_preds) > self.max_pred_cache:
+                        self._val_preds.popitem(last=False)
             return s_pred

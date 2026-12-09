@@ -1,13 +1,16 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { memo, useEffect, useMemo, useRef } from 'react';
 import { useSearchParams } from 'react-router';
 
+import { predictionCache } from '@/api/predictionCache';
 import { useAppConfig, useModelsPolling, useReloadModels } from '@/api/queries';
 import { AppHeader } from '@/components/layout/AppHeader';
 import { KpiCard } from '@/components/ui/KpiCard';
 import { SParamToggleBar } from '@/components/ui/SParamToggleBar';
 import { SplitPane } from '@/components/ui/SplitPane';
 import { formatDeltaUm } from '@/domain/formatting';
+import { useLoadingToast } from '@/hooks/useLoadingToast';
 import { useSimulatorStore } from '@/store/simulatorStore';
+import { useToastStore } from '@/store/toastStore';
 
 import { Filter2DProjections } from './components/Filter2DProjections';
 import { Filter3DViewport } from './components/Filter3DViewport';
@@ -16,6 +19,23 @@ import { SimulatorToolbar } from './components/SimulatorToolbar';
 import { SParamCharts } from './components/SParamCharts';
 import { TransmissionZerosPanel } from './components/TransmissionZerosPanel';
 import { useLivePrediction } from './hooks/useLivePrediction';
+
+const ActiveParamKpi = memo(function ActiveParamKpi({ compact }: { compact: boolean }) {
+  const initialized = useSimulatorStore((s) => s.initialized);
+  const activeParam = useSimulatorStore((s) => s.activeParam);
+  const val = useSimulatorStore((s) => s.params[activeParam] ?? 0);
+  const baseVal = useSimulatorStore((s) => s.base[activeParam] ?? 0);
+  const deltaMm = val - baseVal;
+
+  return (
+    <KpiCard
+      compact={compact}
+      label="Активный элемент"
+      valueStyle={{ fontSize: compact ? 12 : 13 }}
+      value={initialized ? `${activeParam}: ${val.toFixed(4)} мм (${formatDeltaUm(deltaMm)})` : '—'}
+    />
+  );
+});
 
 export default function SimulatorPage() {
   const [searchParams] = useSearchParams();
@@ -29,9 +49,6 @@ export default function SimulatorPage() {
   const geometryTab = useSimulatorStore((s) => s.geometryTab);
   const exag = useSimulatorStore((s) => s.exag);
   const xray = useSimulatorStore((s) => s.xray);
-  const params = useSimulatorStore((s) => s.params);
-  const base = useSimulatorStore((s) => s.base);
-  const activeParam = useSimulatorStore((s) => s.activeParam);
   const selectedModelId = useSimulatorStore((s) => s.selectedModelId);
   const compareModelId = useSimulatorStore((s) => s.compareModelId);
   const visibleS = useSimulatorStore((s) => s.visibleS);
@@ -46,6 +63,7 @@ export default function SimulatorPage() {
   const setXray = useSimulatorStore((s) => s.setXray);
   const setSelectedModelId = useSimulatorStore((s) => s.setSelectedModelId);
   const setCompareModelId = useSimulatorStore((s) => s.setCompareModelId);
+  const setModelVersions = useSimulatorStore((s) => s.setModelVersions);
   const toggleSParam = useSimulatorStore((s) => s.toggleSParam);
   const toggleShowTz = useSimulatorStore((s) => s.toggleShowTz);
   const showAllSParams = useSimulatorStore((s) => s.showAllSParams);
@@ -68,7 +86,23 @@ export default function SimulatorPage() {
     [modelsQuery.data?.models, configQuery.data?.models],
   );
 
-  const { prediction, comparePrediction, isFetching, error, runNow } = useLivePrediction();
+  const { prediction, comparePrediction, isFetching, error, transport, runNow } = useLivePrediction();
+
+  useLoadingToast('sim-config', configQuery.isLoading, 'Загрузка конфигурации фильтра…');
+  useLoadingToast('sim-reload', reloadMutation.isPending, 'Обновление списка моделей…');
+
+  const handleReloadModels = () => {
+    reloadMutation.mutate(undefined, {
+      onSuccess: () => {
+        predictionCache.clear();
+        useToastStore.getState().notify('success', 'Список моделей обновлён');
+      },
+      onError: (err) =>
+        useToastStore
+          .getState()
+          .notify('error', 'Ошибка обновления моделей', err instanceof Error ? err.message : undefined),
+    });
+  };
 
   // Автопересчёт, если версия активной модели обновилась в реестре
   const prevVersionRef = useRef<string | null>(null);
@@ -77,6 +111,8 @@ export default function SimulatorPage() {
   useEffect(() => {
     const data = modelsQuery.data;
     if (!data || !initialized) return;
+
+    setModelVersions(data.models);
 
     const validIds = new Set(data.models.map((m) => m.model_id));
     if (selectedModelId && !validIds.has(selectedModelId)) {
@@ -105,18 +141,30 @@ export default function SimulatorPage() {
 
     prevVersionRef.current = data.version;
     prevModelVersionsRef.current = nextMap;
-  }, [modelsQuery.data, initialized, selectedModelId, compareModelId, setSelectedModelId, setCompareModelId, runNow]);
+  }, [
+    modelsQuery.data,
+    initialized,
+    selectedModelId,
+    compareModelId,
+    setSelectedModelId,
+    setCompareModelId,
+    setModelVersions,
+    runNow,
+  ]);
 
   const activeModel = models.find((m) => m.model_id === selectedModelId) ?? models[0];
   const verdictStatus = activeModel?.verdict?.status ?? 'PENDING';
-  const activeDeltaMm = (params[activeParam] ?? 0) - (base[activeParam] ?? 0);
 
   const kpiCards = (compact: boolean) => (
     <section className="kpi-grid">
       <KpiCard
         compact={compact}
         label="Время инференса"
-        value={prediction ? `${prediction.inference_ms.toFixed(2)} мс` : '— мс'}
+        value={
+          prediction
+            ? `${prediction.cached ? '⚡ ' : ''}${prediction.inference_ms.toFixed(2)} мс`
+            : '— мс'
+        }
       />
       <KpiCard
         compact={compact}
@@ -145,16 +193,7 @@ export default function SimulatorPage() {
             : '—'
         }
       />
-      <KpiCard
-        compact={compact}
-        label="Активный элемент"
-        valueStyle={{ fontSize: compact ? 12 : 13 }}
-        value={
-          initialized
-            ? `${activeParam}: ${(params[activeParam] ?? 0).toFixed(4)} мм (${formatDeltaUm(activeDeltaMm)})`
-            : '—'
-        }
-      />
+      <ActiveParamKpi compact={compact} />
     </section>
   );
 
@@ -225,7 +264,8 @@ export default function SimulatorPage() {
             <SimulatorToolbar
               models={models}
               isReloading={reloadMutation.isPending}
-              onReloadModels={() => reloadMutation.mutate()}
+              transport={transport}
+              onReloadModels={handleReloadModels}
             />
           }
         />
