@@ -7,7 +7,7 @@ internal_test is never read here.
 Pipeline:
   1. Standardize the 17 geometry parameters on train.
   2. Complex PCA (randomized SVD) of [S11, S21, S22] on train, k = 128.
-  3. Train 5 residual MLPs on train; monitor fold_0 val only.
+  3. Train 10 residual MLPs (configurable via --seeds) on train; monitor fold_0 val only.
   4. Average the last `--swa` epochs (SWA), save weights + preproc + metadata.
 
 Usage:

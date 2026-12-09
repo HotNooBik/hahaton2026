@@ -6,8 +6,8 @@ Inference contract:
   * output      (B, 2001, 2, 2) complex128, S12 == S21 via ref.assemble_sparams
 
 The response is compressed with a complex PCA (128 components, basis trained
-on fold_0 train only) and an ensemble of 5 residual MLPs predicts the PCA
-coefficients.  The ensemble prediction is the mean over the 5 members.
+on fold_0 train only) and an ensemble of 10 residual MLPs predicts the PCA
+coefficients.  The ensemble prediction is the mean over the 10 members.
 """
 
 from __future__ import annotations
@@ -34,9 +34,13 @@ class Model(BaseSurrogateModel):
 
     def load(self, model_dir: Path, device: str = "auto") -> None:
         self.model_dir = Path(model_dir)
-        self.device = resolve_device(device)
-        torch.backends.cuda.matmul.allow_tf32 = False
-        torch.backends.cudnn.allow_tf32 = False
+        resolved = resolve_device(device)
+        if resolved == "numpy":
+            resolved = "cpu"
+        self.device = resolved
+        if self.device == "cuda":
+            torch.backends.cuda.matmul.allow_tf32 = False
+            torch.backends.cudnn.allow_tf32 = False
 
         cfg = json.loads((self.model_dir / "config.json").read_text(encoding="utf-8"))
         self.cfg = cfg
