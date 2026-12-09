@@ -227,4 +227,20 @@ data/*
 !data/.gitkeep
 artifacts/*
 !artifacts/.gitkeep
+!artifacts/splits.json
+.publish.env
+
+# Keep model source code (.py) and metadata (.json) in git; sync heavy binary weights via publish_model.py
+models/**/*.pt
+models/**/*.pth
+models/**/*.ckpt
+models/**/*.onnx
+models/**/*.cbm
+models/**/*.pkl
+models/**/*.joblib
+models/**/*.safetensors
+models/**/*.npz
+models/**/*.npy
+models/**/*.h5
+models/**/*.bin
 

@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Результаты обучения и диагностика (Кейс 01 — ИФ СО РАН)</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+  <script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>
+</head>
+<body>
+  <div class="container">
+    <header class="card topbar">
+      <div class="topbar-title">
+        <div class="row-wrap">
+          <h1>Результаты обучения и разбор предсказаний выборки (Кейс 01)</h1>
+          <span id="verdictBadge" class="badge badge-go">{{ verdict }}</span>
+        </div>
+        <p id="verdictReason" class="topbar-sub">Загрузка сводки обучения и диагностики...</p>
+      </div>
+      <nav class="nav-links">
+        <a href="/" class="nav-link">3D/2D Симулятор</a>
+        <a href="/results" class="nav-link active">Результаты обучения и разбор выборки</a>
+      </nav>
+    </header>
+
+    <div id="resultsError" class="alert-error" style="display:none;"></div>
+
+    <!-- Summary KPI cards -->
+    <section class="kpi-grid">
+      <div class="kpi-box">
+        <div class="kpi-label">Выбранная модель</div>
+        <div id="kpiBestModel" class="kpi-value" style="font-size:14px;">—</div>
+      </div>
+      <div class="kpi-box">
+        <div class="kpi-label">Комплексный R² (fold_0 val)</div>
+        <div id="kpiValR2" class="kpi-value">—</div>
+      </div>
+      <div class="kpi-box">
+        <div class="kpi-label">Magnitude MAE</div>
+        <div id="kpiValMae" class="kpi-value">—</div>
+      </div>
+      <div class="kpi-box">
+        <div class="kpi-label">Обучение · Инференс b=1</div>
+        <div id="kpiTimingGpu" class="kpi-value" style="font-size:13.5px;">—</div>
+      </div>
+      <div class="kpi-box">
+        <div class="kpi-label">NaN/Inf · max σ_max</div>
+        <div id="kpiPhysics" class="kpi-value" style="font-size:13.5px;">—</div>
+      </div>
+    </section>
+
+    <!-- Team Leaderboard across models/ -->
+    <section class="card">
+      <div class="section-header">
+        <div>
+          <h2>Командный лидерборд моделей (клик по строке переключает всю аналитику)</h2>
+          <div id="selectedModelHw" class="muted mono" style="font-size:11.5px;">—</div>
+        </div>
+        <button id="btnReloadModels" class="btn">↻ Обновить список моделей</button>
+      </div>
+      <div class="table-scroll" style="max-height:280px;">
+        <table>
+          <thead>
+            <tr>
+              <th>Модель (ID)</th>
+              <th>Автор</th>
+              <th>Тип / Архитектура</th>
+              <th>R²</th>
+              <th>Mag MAE</th>
+              <th>Med / p95 SSE</th>
+              <th>max σ_max</th>
+              <th>Δполосой / ΔTZ</th>
+              <th>Железо (GPU / CPU)</th>
+              <th>Обуч. (с)</th>
+              <th>Инф. b=1 (мс)</th>
+              <th>Статус</th>
+            </tr>
+          </thead>
+          <tbody id="modelsTableBody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Selected Model Card (MODEL_CARD.md) -->
+    <section class="card">
+      <details open>
+        <summary style="cursor:pointer; font-weight:600; font-size:14px;">
+          Карточка выбранной модели: архитектура, принятые решения и выводы (<code>MODEL_CARD.md</code>)
+        </summary>
+        <pre id="modelCardText" class="mono" style="margin:10px 0 0; padding:12px; background:var(--bg-deep); border:1px solid var(--border); border-radius:8px; white-space:pre-wrap; font-size:12px; line-height:1.5; max-height:320px; overflow:auto;">—</pre>
+      </details>
+    </section>
+
+    <!-- Training Curves & Error Histograms -->
+    <div class="grid-2">
+      <div class="card">
+        <div class="section-header">
+          <h2>Кривые обучения (val R² по эпохам)</h2>
+        </div>
+        <div id="plotTrainingCurves" class="plot-box"></div>
+      </div>
+      <div class="card">
+        <div class="section-header">
+          <h2>Распределение ошибок выбранной модели</h2>
+          <div class="row-wrap">
+            <button data-hist="sse" class="pill hist-btn active">SSE</button>
+            <button data-hist="mae_mag" class="pill hist-btn">MAE |S|</button>
+          </div>
+        </div>
+        <div id="plotErrorHist" class="plot-box"></div>
+      </div>
+    </div>
+
+    <!-- SVD Audit Table (server reference) -->
+    <section id="svdSection" class="card">
+      <div class="section-header">
+        <h2>Эталонный аудит комплексного POD/SVD (fold_0)</h2>
+        <span id="svdSelectedBadge" class="badge mono">—</span>
+      </div>
+      <div class="table-scroll" style="max-height:210px;">
+        <table>
+          <thead>
+            <tr>
+              <th>Ранг r_c</th>
+              <th>R² (val)</th>
+              <th>Mag MAE</th>
+              <th>Полоса (&gt;0.1)</th>
+              <th>Загражд. (&lt;0.01)</th>
+              <th>Энергия</th>
+            </tr>
+          </thead>
+          <tbody id="svdTableBody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Sample Diagnostic Explorer -->
+    <section class="card">
+      <div class="section-header">
+        <h2>Диагностика предсказаний по примерам</h2>
+        <div class="row-wrap">
+          <span class="muted" style="font-size:12px;">Выборка:</span>
+          <button data-split="val" class="pill split-btn active">fold_0 val (1000)</button>
+          <button data-split="internal_test" class="pill split-btn" {% if not allow_test_eval %}disabled title="Заморожено на День 1 (ALLOW_TEST_EVAL=false)"{% endif %}>
+            internal_test (День 2 🔒)
+          </button>
+        </div>
+      </div>
+
+      <div class="row-wrap" style="margin-bottom:10px; justify-content:space-between;">
+        <div class="row-wrap">
+          <button data-cat="best" class="pill cat-btn active">Лучшие (min SSE)</button>
+          <button data-cat="worst" class="pill cat-btn">Худшие (max SSE)</button>
+          <button data-cat="high_target_db_diff" class="pill cat-btn">Большая разница дБ на f₀</button>
+          <button data-cat="tz_mismatch" class="pill cat-btn">Несовпадение нулей передачи</button>
+          <button data-cat="all" class="pill cat-btn">Все (1000)</button>
+        </div>
+        <div style="width:260px;">
+          <input id="sampleSearch" type="text" placeholder="Поиск по sample_id или имени .s2p..." />
+        </div>
+      </div>
+
+      <div class="stack">
+        <!-- Sample List (full width on top) -->
+        <div class="table-scroll" style="max-height:290px;">
+          <table>
+            <thead>
+              <tr>
+                <th>ID</th>
+                <th>Файл</th>
+                <th>SSE</th>
+                <th>MAE |S|</th>
+                <th>Δf₀ (дБ)</th>
+                <th>ΔTZ (МГц)</th>
+              </tr>
+            </thead>
+            <tbody id="samplesTableBody"></tbody>
+          </table>
+        </div>
+
+        <!-- Selected Sample Detail (full width below table) -->
+        <div class="stack">
+          <div class="card" style="background:var(--bg-deep);">
+            <div class="section-header">
+              <div>
+                <h2 id="detailTitle">Выберите пример в таблице выше</h2>
+                <div id="detailFilename" class="muted mono" style="font-size:11.5px;">—</div>
+              </div>
+              <a id="btnOpenInSim" href="/" class="btn btn-primary">Открыть эти 17 параметров в 3D-симуляторе →</a>
+            </div>
+            <div class="kpi-grid" style="margin-bottom:10px;">
+              <div class="kpi-box">
+                <div class="kpi-label">SSE</div>
+                <div id="detSse" class="kpi-value" style="font-size:14px;">—</div>
+              </div>
+              <div class="kpi-box">
+                <div class="kpi-label">MAE |S|</div>
+                <div id="detMae" class="kpi-value" style="font-size:14px;">—</div>
+              </div>
+              <div class="kpi-box">
+                <div class="kpi-label">Δ|S₂₁(f₀)| / полоса</div>
+                <div id="detDbDiff" class="kpi-value" style="font-size:14px;">—</div>
+              </div>
+              <div class="kpi-box">
+                <div class="kpi-label">Сдвиг TZ / Δчисла</div>
+                <div id="detTz" class="kpi-value" style="font-size:14px;">—</div>
+              </div>
+            </div>
+
+            <div class="row-wrap" style="margin-bottom:10px; justify-content:space-between;">
+              <div class="s-toggle-bar">
+                <span class="muted" style="font-size:12px;">Кривые:</span>
+                <button data-sparam="s21" class="s-toggle active"><span class="s-dot" style="background:#38bdf8;"></span>S₂₁</button>
+                <button data-sparam="s11" class="s-toggle active"><span class="s-dot" style="background:#f43f5e;"></span>S₁₁</button>
+                <button data-sparam="s22" class="s-toggle active"><span class="s-dot" style="background:#a855f7;"></span>S₂₂</button>
+                <button id="btnAllS" class="pill">Все</button>
+                <button data-sparam="tz" class="s-toggle active"><span class="s-dot" style="background:#f59e0b;"></span>TZ-маркеры</button>
+              </div>
+              <div class="row-wrap">
+                <span class="muted" style="font-size:12px;">Целевой (сплошная) vs Предсказанный (пунктир)</span>
+                <button data-dzoom="passband" class="pill dzoom-btn active">Зум на центр (12.67–12.79 ГГц)</button>
+                <button data-dzoom="full" class="pill dzoom-btn">Весь диапазон</button>
+              </div>
+            </div>
+
+            <div class="stack">
+              <div id="plotCmpMag" class="plot-box wide"></div>
+              <div id="plotCmpPhase" class="plot-box"></div>
+              <div id="plotCmpErr" class="plot-box short"></div>
+            </div>
+          </div>
+
+          <div class="card" style="background:var(--bg-deep);">
+            <div class="section-header">
+              <h2>17 геометрических параметров примера</h2>
+            </div>
+            <div class="table-scroll" style="max-height:260px;">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Параметр</th>
+                    <th>Значение (мм)</th>
+                    <th>Δ от базового (мкм)</th>
+                  </tr>
+                </thead>
+                <tbody id="detailParamsBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script src="/static/results.js"></script>
+</body>
+</html>

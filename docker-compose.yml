@@ -3,6 +3,9 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      args:
+        INSTALL_ML: "${INSTALL_ML:-false}"
+        INSTALL_RUNTIME_ML: "${INSTALL_RUNTIME_ML:-true}"
     container_name: hahaton2026-web
     ports:
       # Привязка к 127.0.0.1:8000 — готово для VS Code Server Port Forwarding.
@@ -11,9 +14,13 @@ services:
     environment:
       DATA_DIR: /workspace/data
       ARTIFACTS_DIR: /workspace/artifacts
+      MODELS_DIR: /workspace/models
+      ALLOW_TEST_EVAL: "${ALLOW_TEST_EVAL:-false}"
     volumes:
       - ./app:/workspace/app
       - ./ml:/workspace/ml
+      - ./src:/workspace/src
+      - ./models:/workspace/models
       - ./data:/workspace/data:ro
       - ./artifacts:/workspace/artifacts
     command:
@@ -28,10 +35,12 @@ services:
       - /workspace/app
       - --reload-dir
       - /workspace/ml
+      - --reload-dir
+      - /workspace/src
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
       interval: 15s
       timeout: 5s
       retries: 3
-      start_period: 5s
+      start_period: 30s
     restart: unless-stopped

@@ -1,0 +1,31 @@
+{
+  "model_id": "server_plr_resnet_mse_v1",
+  "display_name": "PLR-ResNet-MLP (MSE)",
+  "author": "server_team",
+  "model_type": "neural",
+  "architecture": "PLRResNetMLP + SVD(160)",
+  "description": "PLR (sigma=0.05) + 4 ResBlocks (512) + EMA trained with pure complex MSE loss.",
+  "fold": "fold_0",
+  "seed": 42,
+  "train_time_sec": 29.558,
+  "n_params": 2423768,
+  "created_at": "2026-12-09T06:45:35+00:00",
+  "hardware": {
+    "hostname": "hotnoob-pc",
+    "os": "Linux-7.3.7-arch1-1-x86_64-with-glibc2.44",
+    "cpu_model": "Intel(R) Core(TM) i7-14700KF",
+    "cpu_cores": 28,
+    "ram_gb": 31.12,
+    "python_version": "3.14.10",
+    "numpy_version": "2.5.5",
+    "torch_version": "2.15.0+cu132",
+    "cuda_version": "13.2",
+    "gpu_name": "NVIDIA GeForce RTX 5060 Ti",
+    "gpu_vram_gb": 15.53
+  },
+  "extra": {
+    "loss_mode": "mse",
+    "best_epoch": 127,
+    "epochs_ran": 200
+  }
+}

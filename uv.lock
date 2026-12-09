@@ -549,6 +549,7 @@ source = { virtual = "." }
 default-groups = ["dev", "ml"]
 dependencies = [
     { name = "fastapi" },
+    { name = "jinja2" },
     { name = "numpy" },
     { name = "python-multipart" },
     { name = "scikit-rf" },
@@ -567,6 +568,7 @@ ml = [
 [package.metadata]
 requires-dist = [
     { name = "fastapi", specifier = ">=0.115.0" },
+    { name = "jinja2", specifier = ">=3.1.6" },
     { name = "numpy", specifier = ">=2.5.5" },
     { name = "python-multipart", specifier = ">=0.0.20" },
     { name = "scikit-rf", specifier = ">=2.3.0" },

@@ -1,0 +1,31 @@
+{
+  "model_id": "server_tabm_v1",
+  "display_name": "TabM-mini (k=32) + EMA + Composite",
+  "author": "server_team",
+  "model_type": "neural",
+  "architecture": "TabMMini + SVD(160)",
+  "description": "TabM-mini with 32 heads, PLR (sigma=0.05), SV scaling, EMA, and composite physics-aware loss.",
+  "fold": "fold_0",
+  "seed": 42,
+  "train_time_sec": 703.105,
+  "n_params": 7521976,
+  "created_at": "2026-12-09T06:45:34+00:00",
+  "hardware": {
+    "hostname": "hotnoob-pc",
+    "os": "Linux-7.3.7-arch1-1-x86_64-with-glibc2.44",
+    "cpu_model": "Intel(R) Core(TM) i7-14700KF",
+    "cpu_cores": 28,
+    "ram_gb": 31.12,
+    "python_version": "3.14.10",
+    "numpy_version": "2.5.5",
+    "torch_version": "2.15.0+cu132",
+    "cuda_version": "13.2",
+    "gpu_name": "NVIDIA GeForce RTX 5060 Ti",
+    "gpu_vram_gb": 15.53
+  },
+  "extra": {
+    "loss_mode": "composite",
+    "best_epoch": 162,
+    "epochs_ran": 220
+  }
+}

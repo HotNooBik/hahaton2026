@@ -1,0 +1,12 @@
+{
+  "model_id": "author_arch_v1",
+  "display_name": "Author Architecture v1",
+  "author": "your_name",
+  "model_type": "neural",
+  "architecture": "MyArchitecture",
+  "description": "Short summary of architecture, loss, and training setup.",
+  "fold": "fold_0",
+  "seed": 42,
+  "train_time_sec": 0.0,
+  "n_params": 0
+}

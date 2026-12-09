@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Симулятор СВЧ-фильтра (Кейс 01 — ИФ СО РАН)</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+  <script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>
+  <script src="https://unpkg.com/three@0.160.0/build/three.min.js"></script>
+</head>
+<body>
+  <div class="container">
+    <header class="card topbar">
+      <div class="topbar-title">
+        <div class="row-wrap">
+          <h1>Суррогатный 3D/2D-симулятор 12-резонаторного СВЧ-фильтра (Кейс 01)</h1>
+          <span id="badgeVerdict" class="badge badge-go">{{ verdict }}</span>
+          <span id="badgeModelName" class="badge mono">{{ model_name }}</span>
+        </div>
+        <p class="topbar-sub">
+          Ku-диапазон 12.628–12.833 ГГц (2001 точка, f₀ = 12.73 ГГц) · 17 геометрических параметров (±0.05 мм)
+        </p>
+      </div>
+      <div class="row-wrap" style="justify-content:flex-end;">
+        <div class="row-wrap">
+          <label class="muted" for="modelSelect" style="font-size:12px;">Модель:</label>
+          <select id="modelSelect"></select>
+          <label class="muted" for="compareModelSelect" style="font-size:12px;">Сравнить с:</label>
+          <select id="compareModelSelect">
+            <option value="">— без сравнения —</option>
+          </select>
+          <button id="btnReloadModels" class="btn" style="padding:6px 10px;" title="Пересканировать папку models/">↻ Обновить</button>
+        </div>
+        <nav class="nav-links">
+          <a href="/" class="nav-link active">3D/2D Симулятор</a>
+          <a href="/results" class="nav-link">Результаты и лидерборд</a>
+        </nav>
+      </div>
+    </header>
+
+    <section class="kpi-grid">
+      <div class="kpi-box">
+        <div class="kpi-label">Время инференса</div>
+        <div id="kpiTime" class="kpi-value">— мс</div>
+      </div>
+      <div class="kpi-box">
+        <div class="kpi-label">|S₂₁| на 12.73 ГГц</div>
+        <div id="kpiS21F0" class="kpi-value">— дБ</div>
+      </div>
+      <div class="kpi-box">
+        <div class="kpi-label">Пассивность (max σ_max)</div>
+        <div id="kpiPassivity" class="kpi-value">—</div>
+      </div>
+      <div class="kpi-box">
+        <div class="kpi-label">Нули передачи (лев. / прав.)</div>
+        <div id="kpiTZ" class="kpi-value">—</div>
+      </div>
+      <div class="kpi-box">
+        <div class="kpi-label">Активный элемент</div>
+        <div id="kpiActiveParam" class="kpi-value" style="font-size:13px;">—</div>
+      </div>
+    </section>
+
+    <div id="errorBanner" class="alert-error" style="display:none;"></div>
+
+    <div class="grid-main">
+      <!-- Left column: 3D/2D Geometry + S-parameter Plots -->
+      <div class="stack">
+        <div class="card">
+          <div class="section-header">
+            <h2>3D-модель U-образного волноводного фильтра (сечение 8 × 16 мм)</h2>
+            <div class="row-wrap">
+              <span class="muted" style="font-size:12px;">Масштаб отклонений:</span>
+              <button data-exag="1" class="pill exag-btn">1× (реальный)</button>
+              <button data-exag="30" class="pill exag-btn active">30× (усиленный)</button>
+              <label class="row-wrap" style="font-size:12px; cursor:pointer; color:var(--muted);">
+                <input id="chkXray" type="checkbox" checked />
+                Полупрозрачный корпус
+              </label>
+              <button id="btnResetCam" class="btn" style="padding:4px 9px;">Сброс вида</button>
+            </div>
+          </div>
+          <div id="cad3dContainer" class="cad-box">
+            <div class="cad-hint">ЛКМ — вращение · Колесо — зум · Синий: −Δ мм · Красный: +Δ мм</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="section-header">
+            <h2>2D-проекции геометрии (синхронно с ползунками)</h2>
+            <span class="muted" style="font-size:12px;">Значения в мм и отклонение Δ в мкм</span>
+          </div>
+          <div class="proj-grid">
+            <div class="svg-box">
+              <div class="muted" style="font-size:11.5px; margin-bottom:4px;">Вид сверху (план X–Y): 12 полостей, перегородки и 4 перекрёстных окна (2–11, 3–10, 4–9, 5–8)</div>
+              <svg id="svgTopView" viewBox="0 0 860 220" style="width:100%; min-width:560px; height:auto; display:block;"></svg>
+            </div>
+            <div class="svg-box">
+              <div class="muted" style="font-size:11.5px; margin-bottom:4px;">Продольный разрез (вид сбоку X–Z): высоты основных и перекрёстных диафрагм iris_h*</div>
+              <svg id="svgSideView" viewBox="0 0 860 195" style="width:100%; min-width:560px; height:auto; display:block;"></svg>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="section-header">
+            <h2>Частотные характеристики (инференс суррогата)</h2>
+            <div class="row-wrap">
+              <div class="s-toggle-bar">
+                <button data-sparam="s21" class="s-toggle active"><span class="s-dot" style="background:#38bdf8;"></span>S₂₁</button>
+                <button data-sparam="s11" class="s-toggle active"><span class="s-dot" style="background:#f43f5e;"></span>S₁₁</button>
+                <button data-sparam="s22" class="s-toggle active"><span class="s-dot" style="background:#a855f7;"></span>S₂₂</button>
+                <button id="btnAllS" class="pill">Все</button>
+                <button data-sparam="tz" class="s-toggle active"><span class="s-dot" style="background:#f59e0b;"></span>TZ</button>
+              </div>
+              <button data-zoom="full" class="pill zoom-btn active">Весь диапазон (12.63–12.83 ГГц)</button>
+              <button data-zoom="passband" class="pill zoom-btn">Зум на полосу (12.67–12.79 ГГц)</button>
+            </div>
+          </div>
+          <div class="stack">
+            <div id="plotMag" class="plot-box"></div>
+            <div id="plotPhase" class="plot-box"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Right column: 17 Parameter Sliders & Controls -->
+      <div class="stack">
+        <div class="card">
+          <div class="section-header">
+            <h2>Управление 17 геометрическими параметрами</h2>
+          </div>
+          <div class="row-wrap" style="margin-bottom:10px;">
+            <button id="btnPredict" class="btn btn-primary">▶ Запустить инференс</button>
+            <button id="btnResetBase" class="btn">Сбросить к базовым</button>
+            <button id="btnRandom" class="btn">Случайный вариант</button>
+            <label class="row-wrap" style="font-size:12px; cursor:pointer; margin-left:auto;">
+              <input id="chkAutoPredict" type="checkbox" checked />
+              Авто-расчёт (180 мс)
+            </label>
+          </div>
+          <div id="paramsContainer" class="stack"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/simulator.js"></script>
+</body>
+</html>
