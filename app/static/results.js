@@ -55,15 +55,51 @@
       .replace(/'/g, "&#39;");
   }
 
-  function renderInline(rawText) {
-    const escaped = escapeHtml(rawText);
-    const codeSpans = [];
-    let s = escaped.replace(/`([^`]+)`/g, (_, code) => {
-      const idx = codeSpans.length;
-      codeSpans.push(`<code>${code}</code>`);
-      return `\u0000CODE${idx}\u0000`;
-    });
+  function renderMathTex(tex, displayMode = false) {
+    const cleanTex = String(tex || "").trim();
+    if (!cleanTex) return "";
+    if (window.katex && typeof window.katex.renderToString === "function") {
+      try {
+        return window.katex.renderToString(cleanTex, {
+          displayMode: Boolean(displayMode),
+          throwOnError: false,
+          strict: false,
+          trust: false,
+        });
+      } catch (_) {
+        // Fallback below if KaTeX fails unexpectedly
+      }
+    }
+    const esc = escapeHtml(cleanTex);
+    return displayMode
+      ? `<div class="math-display math-fallback mono">${esc}</div>`
+      : `<span class="math-fallback mono">${esc}</span>`;
+  }
 
+  function renderInline(rawText) {
+    const tokens = [];
+    const pushToken = (html) => {
+      const idx = tokens.length;
+      tokens.push(html);
+      return `\u0000TOK${idx}\u0000`;
+    };
+
+    // 1. Extract inline code first so $ inside code spans (e.g. `$HOME`) is never treated as math
+    let s = String(rawText).replace(/`([^`]+)`/g, (_, code) => pushToken(`<code>${escapeHtml(code)}</code>`));
+
+    // 2. Preserve escaped dollar signs \$
+    s = s.replace(/\\\$/g, "\u0000DOLLAR\u0000");
+
+    // 3. Extract LaTeX math delimiters BEFORE escapeHtml() so <, >, &, _, * remain intact for KaTeX
+    s = s.replace(/\$\$([\s\S]+?)\$\$/g, (_, tex) => pushToken(`<span class="math-inline-display">${renderMathTex(tex, true)}</span>`));
+    s = s.replace(/\\\[([\s\S]+?)\\\]/g, (_, tex) => pushToken(`<span class="math-inline-display">${renderMathTex(tex, true)}</span>`));
+    s = s.replace(/\\\(([\s\S]+?)\\\)/g, (_, tex) => pushToken(renderMathTex(tex, false)));
+    s = s.replace(/\$([^\s$](?:[^$\n]*?[^\s$])?)\$/g, (_, tex) => pushToken(renderMathTex(tex, false)));
+
+    // 4. Escape remaining HTML in plain text
+    s = escapeHtml(s);
+
+    // 5. Markdown links, bold, strikethrough, italic (no _..._ to protect snake_case identifiers)
     s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, label, url) => {
       const cleanUrl = url.trim();
       if (/^(https?:\/\/|\/)/i.test(cleanUrl)) {
@@ -74,9 +110,11 @@
 
     s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
     s = s.replace(/~~([^~]+)~~/g, "<del>$1</del>");
-    s = s.replace(/(^|[\s(>])\*([^*\n]+)\*(?=$|[\s.,;:!?)]|<)/g, "$1<em>$2</em>");
+    s = s.replace(/(^|[\s(>])\*([^*\n]+)\*(?=$|[\s.,;:!?)]|<|\u0000)/g, "$1<em>$2</em>");
 
-    s = s.replace(/\u0000CODE(\d+)\u0000/g, (_, idx) => codeSpans[Number(idx)] || "");
+    // 6. Restore escaped dollars and math/code tokens
+    s = s.replace(/\u0000DOLLAR\u0000/g, "$");
+    s = s.replace(/\u0000TOK(\d+)\u0000/g, (_, idx) => tokens[Number(idx)] || "");
     return s;
   }
 
@@ -87,12 +125,39 @@
   }
 
   function splitTableRow(line) {
-    return line
-      .trim()
-      .replace(/^\|/, "")
-      .replace(/\|$/, "")
-      .split("|")
-      .map((c) => c.trim());
+    let s = line.trim();
+    if (s.startsWith("|")) s = s.slice(1);
+    if (s.endsWith("|") && !s.endsWith("\\|")) s = s.slice(0, -1);
+    const cells = [];
+    let cur = "";
+    let inCode = false;
+    let inMath = false;
+    for (let idx = 0; idx < s.length; idx++) {
+      const ch = s[idx];
+      if (ch === "\\" && idx + 1 < s.length) {
+        cur += ch + s[idx + 1];
+        idx++;
+        continue;
+      }
+      if (ch === "`" && !inMath) {
+        inCode = !inCode;
+        cur += ch;
+        continue;
+      }
+      if (ch === "$" && !inCode) {
+        inMath = !inMath;
+        cur += ch;
+        continue;
+      }
+      if (ch === "|" && !inCode && !inMath) {
+        cells.push(cur.trim());
+        cur = "";
+        continue;
+      }
+      cur += ch;
+    }
+    cells.push(cur.trim());
+    return cells;
   }
 
   function renderMarkdown(md) {
@@ -128,6 +193,32 @@
           i++;
         }
         out.push(`<pre><code${lang}>${codeLines.join("\n")}</code></pre>`);
+        i++;
+        continue;
+      }
+
+      // Single-line display math $$ ... $$ or \[ ... \]
+      const singleMathDollar = trimmed.match(/^\$\$([\s\S]+?)\$\$$/);
+      const singleMathBracket = !singleMathDollar ? trimmed.match(/^\\\[([\s\S]+?)\\\]$/) : null;
+      if (singleMathDollar || singleMathBracket) {
+        closeListsTo(-1);
+        const tex = (singleMathDollar || singleMathBracket)[1];
+        out.push(`<div class="math-display">${renderMathTex(tex, true)}</div>`);
+        i++;
+        continue;
+      }
+
+      // Multi-line display math $$ ... $$ or \[ ... \]
+      if (trimmed === "$$" || trimmed === "\\[") {
+        closeListsTo(-1);
+        const endDelim = trimmed === "$$" ? "$$" : "\\]";
+        const mathLines = [];
+        i++;
+        while (i < lines.length && lines[i].trim() !== endDelim) {
+          mathLines.push(lines[i]);
+          i++;
+        }
+        out.push(`<div class="math-display">${renderMathTex(mathLines.join("\n"), true)}</div>`);
         i++;
         continue;
       }
@@ -219,7 +310,7 @@
       while (
         i < lines.length &&
         lines[i].trim() &&
-        !/^\s*(#{1,4}\s+|[-*+]\s+|\d+\.\s+|>\s?|```)/.test(lines[i]) &&
+        !/^\s*(#{1,4}\s+|[-*+]\s+|\d+\.\s+|>\s?|```|\$\$|\\\[)/.test(lines[i]) &&
         !/^([-*_])(?:\s*\1){2,}\s*$/.test(lines[i].trim())
       ) {
         paraLines.push(lines[i].trim());
