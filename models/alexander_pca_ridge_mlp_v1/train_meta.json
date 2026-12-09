@@ -1,0 +1,61 @@
+{
+  "model_id": "alexander_pca_ridge_mlp_v1",
+  "display_name": "Aligned PCA + Ridge + 3 MLP",
+  "author": "Alexander",
+  "model_type": "neural",
+  "architecture": "Frequency-aligned PCA(144) + quadratic Ridge + 3 residual MLP",
+  "description": "Frequency alignment, real PCA, quadratic Ridge and three SiLU MLPs trained on its residual.",
+  "fold": "fold_0",
+  "seed": 2026,
+  "train_time_sec": 54.297,
+  "n_params": 322224,
+  "created_at": "2026-12-09T08:56:19+00:00",
+  "hardware": {
+    "hostname": "DESKTOP-DN48539",
+    "os": "Windows-11-10.0.26300-SP0",
+    "cpu_model": "Intel64 Family 6 Model 141 Stepping 1, GenuineIntel",
+    "cpu_cores": 12,
+    "ram_gb": 15.85,
+    "python_version": "3.14.10",
+    "numpy_version": "2.5.5",
+    "torch_version": "2.15.0+cpu",
+    "cuda_version": null,
+    "gpu_name": "CPU only",
+    "gpu_vram_gb": null
+  },
+  "extra": {
+    "config": {
+      "seeds": [
+        2026,
+        2077,
+        2092
+      ],
+      "rank": 144,
+      "width": 256,
+      "ridge_alphas": [
+        0.01,
+        0.1,
+        1.0,
+        10.0
+      ],
+      "batch_size": 256,
+      "epochs": 520,
+      "patience": 55,
+      "learning_rate": 0.001,
+      "weight_decay": 0.0001
+    },
+    "device": "cpu",
+    "split_sha256": "abd20d93ae7075c83397323d074099cc3498b5288fe95165449c0925879b18c1",
+    "n_train": 4000,
+    "n_val": 1000,
+    "ridge_alpha": 10.0,
+    "pca_oracle_r2_aligned": 0.9999609103851104,
+    "best_epochs": [
+      518,
+      520,
+      518
+    ],
+    "history_seed": 2026,
+    "history_r2_space": "aligned PCA reconstruction before passivity"
+  }
+}
