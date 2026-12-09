@@ -2,6 +2,11 @@
 
 > Используйте эту инструкцию, если у вас или сокомандника уже есть **отдельный репозиторий / ноутбук с обученной или обучаемой моделью**, и её нужно перенести в наш общий командный реестр `models/<author>_<arch>_v1/`.
 
+> **ВАЖНО про `.gitignore` и веса (`.pt`, `.npz`):**
+> Файлы весов и артефактов (`weights.pt`, `model_s*.pt`, `val_predictions.npz` ~128 МБ, `scaler.npz`, `res_svd.npz`, `svd.npz`, `preproc.npz`) намеренно добавлены в `.gitignore` (GitHub не пропускает файлы > 100 МБ).
+> Поэтому обычный **`git push` / `git pull` переносит только код, `MODEL_CARD.md` и JSON** — весов и `val_predictions.npz` на ПК-сервере после `git pull` не будет!
+> **Обязательно заливайте всю папку целиком на ПК-сервер через `uv run python scripts/publish_model.py models/<id>`**, а уже затем делайте `git add` + `git commit` + `git push`.
+
 ---
 
 ## Вариант А: Готовый промпт для ИИ-ассистента в чужом репозитории
@@ -36,6 +41,12 @@
    # после вписывания метрик в MODEL_CARD.md:
    uv run python src/evaluate_model.py models/<author>_<name>_v1 --verify-only
    Убедись, что вычисленные R² и magnitude MAE совпадают с ожидаемыми и нет NaN/Inf.
+6. Публикация на ПК-сервер и в git (ВАЖНО!):
+   - Помни: файлы весов (`.pt`, `.npz`, включая `weights.pt`, `scaler.npz`, `res_svd.npz`, `val_predictions.npz`) лежат в `.gitignore` (из-за лимита GitHub 100 МБ) и НЕ попадут в `git push`.
+   - Если работа шла на локальном ноутбуке, обязательно выгрузи папку модели целиком на ПК-сервер через SSH:
+     uv run python scripts/publish_model.py models/<author>_<name>_v1
+   - После этого (или сразу, если всё уже обучалось прямо на ПК-сервере) зафиксируй код, карточку и JSON-метрики в git:
+     git add models/<author>_<name>_v1 && git commit -m "Add <author>_<name>_v1" && git push
 ```
 
 ---
@@ -51,3 +62,4 @@
 | **Зависимость от локальных модулей (`from utils import ...`)** | Скопируйте нужные `.py` файлы внутрь `models/<id>/` и импортируйте относительно: `from .utils import ...`. |
 | **`RuntimeError: Attempting to deserialize object on a CUDA device`** | Всегда загружайте чекпоинты с `torch.load(..., map_location=self.device, weights_only=True)` (или `map_location="cpu"`, затем `.to(self.device)`). |
 | **Несовместимые внешние библиотеки** | В Docker-контейнере сервера установлены `numpy`, `scipy`, `torch` (CPU), `scikit-learn`, `scikit-rf`. Если нужна ещё библиотека — добавьте её в `pyproject.toml` и пересоберите контейнер. |
+| **После `git pull` на сервере нет весов (`*.pt`, `*.npz`, `val_predictions.npz`)** | Это ожидаемо: бинарные файлы > 100 МБ исключены из `.gitignore`. Запустите на ноутбуке, где лежит обученная модель, `uv run python scripts/publish_model.py models/<id>` — скрипт зальёт все `.pt`/`.npz` на `hotnoob-pc` по SSH и обновит веб-приложение. |

@@ -118,6 +118,15 @@ save_train_meta(
 uv run python src/evaluate_model.py models/<id>
 # заполнить models/<id>/MODEL_CARD.md
 uv run python src/evaluate_model.py models/<id> --verify-only
+
+# Если работали на ноутбуке — залить папку целиком (вместе с .pt/.npz!) на ПК-сервер:
+uv run python scripts/publish_model.py models/<id>
+# И отдельно закоммитить исходники + MODEL_CARD.md + JSON в git:
+git add models/<id> && git commit -m "Add <id>" && git push
 ```
 
-Скрипт прогонит вашу модель как чёрный ящик на `fold_0 val` (`1000` вариантов), проверит контракт `case01_reference.py`, наличие `MODEL_CARD.md`, замерит время инференса и создаст `val_predictions.npz` + `eval_diagnostics.json`.
+> **Почему и через `publish_model.py`, и через `git push`?**
+> Файлы весов (`*.pt`) и массивы (`*.npz`, в т.ч. `val_predictions.npz` ~128 МБ, `scaler.npz`, `res_svd.npz`) находятся в `.gitignore`, чтобы не упираться в лимит GitHub 100 МБ.
+> `publish_model.py` доставляет все бинарные файлы + код на `hotnoob-pc` по SSH, а `git push` синхронизирует исходники, `MODEL_CARD.md` и JSON между участниками.
+
+Скрипт `evaluate_model.py` прогонит вашу модель как чёрный ящик на `fold_0 val` (`1000` вариантов), проверит контракт `case01_reference.py`, наличие `MODEL_CARD.md`, замерит время инференса и создаст `val_predictions.npz` + `eval_diagnostics.json`.

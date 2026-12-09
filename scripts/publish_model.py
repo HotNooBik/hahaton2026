@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -105,6 +106,24 @@ def main() -> None:
     else:
         # Cross-platform fallback (e.g., Windows OpenSSH without rsync)
         _run_checked(["scp", "-r", str(model_dir), f"{args.host}:{remote_models_dir}/"])
+
+    # Normalize permissions (Windows scp creates 0700 dirs) and CRLF -> LF on text files
+    remote_model_dir = f"{remote_models_dir}/{model_name}"
+    norm_py = (
+        "from pathlib import Path; import os; "
+        f"d = Path({remote_model_dir!r}); "
+        "os.chmod(d, 0o755); "
+        "\nfor p in d.rglob('*'):\n"
+        "    if '__pycache__' in p.parts: continue\n"
+        "    if p.is_dir(): os.chmod(p, 0o755)\n"
+        "    elif p.is_file():\n"
+        "        os.chmod(p, 0o644)\n"
+        "        if p.suffix in {'.py', '.md', '.json'}:\n"
+        "            raw = p.read_bytes().replace(b'\\r\\n', b'\\n')\n"
+        "            if raw and not raw.endswith(b'\\n'): raw += b'\\n'\n"
+        "            p.write_bytes(raw)\n"
+    )
+    subprocess.run(["ssh", args.host, f"python3 -c {shlex.quote(norm_py)}"], check=False)
 
     reloaded = False
     if args.web_url:
