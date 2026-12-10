@@ -21,17 +21,21 @@ class ParameterMeta(BaseModel):
 
 
 class PredictRequest(BaseModel):
+    filter_id: str | None = Field(
+        default=None,
+        description="Идентификатор проекта СВЧ-фильтра (по умолчанию case01_u12_ku).",
+    )
     model_id: str | None = Field(
         default=None,
         description="Идентификатор модели из models/<model_id>. Если не задан — берётся лучшая модель.",
     )
     params: dict[str, float] | None = Field(
         default=None,
-        description="Словарь из 17 именованных геометрических параметров в мм.",
+        description="Словарь именованных геометрических параметров в мм.",
     )
     geometry_mm: list[float] | None = Field(
         default=None,
-        description="Вектор из 17 размеров в мм в порядке case01_reference.PARAMETER_NAMES.",
+        description="Вектор размеров в мм в порядке parameter_names фильтра.",
     )
     check_bounds: bool = Field(
         default=True,
@@ -45,20 +49,19 @@ class PredictRequest(BaseModel):
     @model_validator(mode="after")
     def _validate_inputs(self) -> "PredictRequest":
         if self.params is None and self.geometry_mm is None:
-            raise ValueError("Передайте либо 'params' (dict из 17 полей), либо 'geometry_mm' (список из 17 чисел).")
-        if self.geometry_mm is not None and len(self.geometry_mm) != len(ref.PARAMETER_NAMES):
-            raise ValueError(f"Ожидается ровно {len(ref.PARAMETER_NAMES)} значений в geometry_mm.")
-        if self.params is not None:
-            missing = [n for n in ref.PARAMETER_NAMES if n not in self.params]
-            if missing:
-                raise ValueError("Отсутствуют параметры в params: " + ", ".join(missing))
+            raise ValueError("Передайте либо 'params', либо 'geometry_mm'.")
         return self
 
-    def to_vector(self) -> list[float]:
+    def to_vector(self, parameter_names: tuple[str, ...] = ref.PARAMETER_NAMES) -> list[float]:
         if self.geometry_mm is not None:
+            if len(self.geometry_mm) != len(parameter_names):
+                raise ValueError(f"Ожидается ровно {len(parameter_names)} значений в geometry_mm.")
             return [float(v) for v in self.geometry_mm]
         assert self.params is not None
-        return [float(self.params[name]) for name in ref.PARAMETER_NAMES]
+        missing = [n for n in parameter_names if n not in self.params]
+        if missing:
+            raise ValueError("Отсутствуют параметры в params: " + ", ".join(missing))
+        return [float(self.params[name]) for name in parameter_names]
 
 
 class PredictSweepRequest(PredictRequest):
@@ -78,6 +81,44 @@ class FavoriteModelRequest(BaseModel):
     model_id: str | None = Field(
         default=None,
         description="ID избранной модели по умолчанию, либо null для сброса к лучшей по R².",
+    )
+
+
+class CreateFilterRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=120, description="Название проекта СВЧ-фильтра.")
+    description: str = Field(default="", max_length=600, description="Краткое описание конструкции.")
+    filter_type: Literal["symmetric_u"] = Field(default="symmetric_u")
+    n_cavities: int = Field(default=12, ge=4, le=20, description="Чётное количество резонаторов (4..20).")
+    cross_couplings: list[list[int]] = Field(
+        default_factory=list,
+        description="Пары перекрёстных диафрагм [a, b], где a + b = N + 1.",
+    )
+    target_freq_ghz: float = Field(default=12.73, gt=0.5, le=100.0, description="Центральная частота, ГГц.")
+    bandwidth_mhz: float = Field(default=100.0, gt=1.0, le=5000.0, description="Ширина полосы пропускания, МГц.")
+    base_values_mm: dict[str, float] | None = Field(
+        default=None,
+        description="Необязательные переопределения базовых геометрических размеров в мм.",
+    )
+
+
+class CreateFoldFromPathRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=120, description="Название фолда / контрольной выборки.")
+    description: str = Field(default="", max_length=600, description="Краткое описание выборки.")
+    path: str = Field(..., min_length=1, description="Путь на сервере к папке с .s2p, архиву или .npz.")
+    check_bounds: bool = Field(
+        default=False,
+        description="Проверять допуск ±max_deviation_mm относительно базовых размеров.",
+    )
+
+
+class EvaluateFoldRequest(BaseModel):
+    model_ids: list[str] | None = Field(
+        default=None,
+        description="Список ID моделей для оценки; если пусто и all_models=false — оценивается лучшая модель.",
+    )
+    all_models: bool = Field(
+        default=False,
+        description="Оценить все доступные модели данного фильтра.",
     )
 
 

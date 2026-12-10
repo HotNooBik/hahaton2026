@@ -419,14 +419,20 @@ class ModelRegistry:
                 raise KeyError(f"Unknown model_id: {model_id}")
             return dict(self._entries[model_id])
 
-    def get_best_model_id(self) -> str:
+    def get_best_model_id_or_none(self) -> str | None:
         with self._lock:
             if not self._entries:
-                raise RuntimeError(f"No models found in {self.models_dir}")
+                return None
             for mid, entry in self._entries.items():
                 if entry["is_best"]:
                     return mid
             return next(iter(self._entries))
+
+    def get_best_model_id(self) -> str:
+        mid = self.get_best_model_id_or_none()
+        if mid is None:
+            raise RuntimeError(f"No models found in {self.models_dir}")
+        return mid
 
     def get_favorite_model_id(self) -> str | None:
         with self._lock:

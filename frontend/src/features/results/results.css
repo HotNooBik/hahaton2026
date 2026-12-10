@@ -261,3 +261,115 @@
   display: inline-block;
   animation: spin 0.7s linear infinite;
 }
+
+/* Fold Selector & Evaluation Bar */
+.fold-bar-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+}
+
+.fold-bar-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+
+.fold-pills-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.fold-pill-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.fold-delete-mini {
+  padding: 2px 6px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 11px;
+  line-height: 1.3;
+}
+
+.fold-delete-mini:hover {
+  border-color: rgba(248, 113, 113, 0.6);
+  color: #fca5a5;
+}
+
+.fold-eval-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(14, 165, 233, 0.08);
+  border: 1px solid rgba(56, 189, 248, 0.28);
+}
+
+.fold-progress-track {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.18);
+  overflow: hidden;
+}
+
+.fold-progress-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #38bdf8, #818cf8);
+  transition: width 0.25s ease;
+}
+
+/* Create Fold Modal */
+.fold-create-modal {
+  width: min(96vw, 620px);
+  max-height: 90vh;
+  overflow-y: auto;
+  padding: 18px;
+}
+
+.fold-modal-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.fold-form-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.fold-form-label {
+  font-size: 12px;
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.fold-input {
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: 7px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: rgba(15, 23, 42, 0.85);
+  color: var(--fg);
+  font-size: 13px;
+}
+
+.fold-input:focus {
+  outline: none;
+  border-color: var(--s21);
+}

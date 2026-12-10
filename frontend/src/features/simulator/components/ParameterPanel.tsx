@@ -14,13 +14,6 @@ interface ParameterPanelProps {
 
 type GroupFilter = 'all' | ParameterGroup;
 
-const GROUP_TABS: { key: GroupFilter; label: string }[] = [
-  { key: 'all', label: 'Все (17)' },
-  { key: 'cavities', label: 'Полости (6)' },
-  { key: 'main_irises', label: 'Осн. (7)' },
-  { key: 'cross_irises', label: 'Перекр. (4)' },
-];
-
 const GROUPS_ORDER: readonly ParameterGroup[] = ['cavities', 'main_irises', 'cross_irises'];
 
 function DiceIcon() {
@@ -164,6 +157,18 @@ export const ParameterPanel = memo(function ParameterPanel({
     return map;
   }, [paramMetas]);
 
+  const groupTabs = useMemo<{ key: GroupFilter; label: string }[]>(() => {
+    const tabs: { key: GroupFilter; label: string }[] = [
+      { key: 'all', label: `Все (${paramMetas.length})` },
+      { key: 'cavities', label: `Полости (${grouped.cavities.length})` },
+      { key: 'main_irises', label: `Осн. (${grouped.main_irises.length})` },
+    ];
+    if (grouped.cross_irises.length > 0) {
+      tabs.push({ key: 'cross_irises', label: `Перекр. (${grouped.cross_irises.length})` });
+    }
+    return tabs;
+  }, [paramMetas.length, grouped]);
+
   const handleReset = () => {
     resetToBase();
     if (!autoPredict) onRunPredict();
@@ -183,7 +188,7 @@ export const ParameterPanel = memo(function ParameterPanel({
   return (
     <div className="card">
       <div className="section-header" style={{ marginBottom: 8 }}>
-        <h2>Управление 17 геометрическими параметрами</h2>
+        <h2>Управление геометрическими параметрами ({paramMetas.length})</h2>
         {isFetching ? (
           <span className="badge mono" style={{ color: 'var(--s21)', borderColor: 'rgba(56,189,248,0.4)' }}>
             <span className="spinner" /> расчёт…
@@ -238,7 +243,7 @@ export const ParameterPanel = memo(function ParameterPanel({
         </div>
 
         <div className="param-group-pills">
-          {GROUP_TABS.map((tab) => (
+          {groupTabs.map((tab) => (
             <button
               key={tab.key}
               type="button"

@@ -61,6 +61,7 @@ export class ClientPredictionCache {
   }
 
   makeKey(opts: {
+    filterId?: string;
     modelId: string;
     modelVersion?: string;
     compareModelId?: string;
@@ -71,6 +72,7 @@ export class ClientPredictionCache {
     const cmpId = opts.compareModelId && opts.compareModelId !== opts.modelId ? opts.compareModelId : '';
     const cmpVer = cmpId ? (opts.compareModelVersion ?? '') : '';
     return [
+      opts.filterId ?? '',
       opts.modelId,
       opts.modelVersion ?? '',
       cmpId,

@@ -231,19 +231,21 @@ artifacts/*
 .publish.env
 
 # Keep model source code (.py) and metadata (.json) in git; sync heavy binary weights via publish_model.py
-models/**/*.pt
-models/**/*.pth
-models/**/*.ckpt
-models/**/*.onnx
-models/**/*.cbm
-models/**/*.pkl
-models/**/*.joblib
-models/**/*.safetensors
-models/**/*.npz
-models/**/*.npy
-models/**/*.h5
-models/**/*.bin
+models/*/*.pt
+models/*/*.pth
+models/*/*.ckpt
+models/*/*.onnx
+models/*/*.cbm
+models/*/*.pkl
+models/*/*.joblib
+models/*/*.safetensors
+models/*/*.npz
+models/*/*.npy
+models/*/*.h5
+models/*/*.bin
 models/.favorite_model.json
+projects/*
+!projects/.gitkeep
 
 # Frontend (Vite + React + TS)
 frontend/node_modules/

@@ -17,12 +17,13 @@ type PickerMode = 'primary' | 'compare' | null;
 export function SimulatorToolbar({ models, isReloading, onReloadModels }: SimulatorToolbarProps) {
   const [pickerMode, setPickerMode] = useState<PickerMode>(null);
 
+  const filterId = useSimulatorStore((s) => s.filterId);
   const selectedModelId = useSimulatorStore((s) => s.selectedModelId);
   const compareModelId = useSimulatorStore((s) => s.compareModelId);
   const setSelectedModelId = useSimulatorStore((s) => s.setSelectedModelId);
   const setCompareModelId = useSimulatorStore((s) => s.setCompareModelId);
 
-  const favoriteMutation = useSetFavoriteModel();
+  const favoriteMutation = useSetFavoriteModel(filterId);
 
   const activeModel = models.find((m) => m.model_id === selectedModelId) ?? models[0] ?? null;
   const compareModel = compareModelId
@@ -63,7 +64,7 @@ export function SimulatorToolbar({ models, isReloading, onReloadModels }: Simula
       >
         <span className="toolbar-model-btn-text">
           {activeModel?.is_favorite ? <span className="toolbar-model-btn-star">★</span> : null}
-          <span>{activeModel ? activeModel.display_name : 'Загрузка моделей…'}</span>
+          <span>{activeModel ? activeModel.display_name : 'Нет моделей'}</span>
         </span>
         <span className="toolbar-model-btn-caret" aria-hidden="true">
           ▾

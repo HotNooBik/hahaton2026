@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router';
 
 import { useEvalSampleDetail, useInfiniteEvalSamples } from '@/api/queries';
-import type { EvalSampleSortBy, EvalSplit, Histogram, ParameterMeta, SortDir } from '@/api/types';
+import type { EvalSampleSortBy, FoldSummary, Histogram, ParameterMeta, SortDir } from '@/api/types';
 import { Badge } from '@/components/ui/Badge';
 import { SParamToggleBar } from '@/components/ui/SParamToggleBar';
 import { deltaCssClass, formatDeltaUm } from '@/domain/formatting';
@@ -12,8 +12,15 @@ import { useLoadingToast } from '@/hooks/useLoadingToast';
 import { SampleComparisonCharts } from './SampleComparisonCharts';
 
 interface SampleExplorerProps {
+  filterId: string;
+  activeFold: FoldSummary | null;
   selectedModelId: string | null;
-  allowTestEval: boolean;
+  modelsCount: number;
+  isModelEvaluatedOnFold: boolean;
+  isEvaluating: boolean;
+  onEvaluateSelected: () => void;
+  onEvaluateAll: () => void;
+  onOpenCreateFold: () => void;
   paramMetas: ParameterMeta[];
   fGhz: number[];
   onHistogramsChange: (histograms: { sse: Histogram; mae_mag: Histogram } | null) => void;
@@ -103,13 +110,20 @@ function toAppliedFilters(draft: FilterDraft): AppliedFilters {
 }
 
 export function SampleExplorer({
+  filterId,
+  activeFold,
   selectedModelId,
-  allowTestEval,
+  modelsCount,
+  isModelEvaluatedOnFold,
+  isEvaluating,
+  onEvaluateSelected,
+  onEvaluateAll,
+  onOpenCreateFold,
   paramMetas,
   fGhz,
   onHistogramsChange,
 }: SampleExplorerProps) {
-  const [split, setSplit] = useState<EvalSplit>('val');
+  const activeFoldId = activeFold?.fold_id ?? '';
   const [sortBy, setSortBy] = useState<EvalSampleSortBy>('sse');
   const [sortDir, setSortDir] = useState<SortDir>('asc');
   const [showFilters, setShowFilters] = useState(false);
@@ -119,7 +133,7 @@ export function SampleExplorer({
 
   const [pickedSample, setPickedSample] = useState<{
     modelId: string | null;
-    split: EvalSplit;
+    foldId: string;
     sampleId: number;
   } | null>(null);
 
@@ -136,25 +150,35 @@ export function SampleExplorer({
     return () => window.clearTimeout(timer);
   }, [draft]);
 
-  const samplesInfiniteQuery = useInfiniteEvalSamples({
-    modelId: selectedModelId,
-    split,
-    category: 'all',
-    limit: 50,
-    q: applied.q,
-    sortBy,
-    sortDir,
-    sseMin: applied.sseMin,
-    sseMax: applied.sseMax,
-    maeMin: applied.maeMin,
-    maeMax: applied.maeMax,
-    targetDbMin: applied.targetDbMin,
-    tzMismatchMin: applied.tzMismatchMin,
-    tzCountDiffOnly: applied.tzCountDiffOnly,
-  });
+  const canQuerySamples = Boolean(activeFold && selectedModelId && isModelEvaluatedOnFold);
+
+  const samplesInfiniteQuery = useInfiniteEvalSamples(
+    {
+      filterId,
+      modelId: selectedModelId,
+      foldId: activeFoldId,
+      category: 'all',
+      limit: 50,
+      q: applied.q,
+      sortBy,
+      sortDir,
+      sseMin: applied.sseMin,
+      sseMax: applied.sseMax,
+      maeMin: applied.maeMin,
+      maeMax: applied.maeMax,
+      targetDbMin: applied.targetDbMin,
+      tzMismatchMin: applied.tzMismatchMin,
+      tzCountDiffOnly: applied.tzCountDiffOnly,
+    },
+    canQuerySamples,
+  );
 
   const firstPage = samplesInfiniteQuery.data?.pages[0];
-  const firstPageHistograms = firstPage?.histograms ?? null;
+  const rawHist = firstPage?.histograms;
+  const firstPageHistograms = useMemo(
+    () => (rawHist && rawHist.sse && rawHist.mae_mag ? { sse: rawHist.sse, mae_mag: rawHist.mae_mag } : null),
+    [rawHist],
+  );
 
   useEffect(() => {
     onHistogramsChange(firstPageHistograms);
@@ -195,15 +219,20 @@ export function SampleExplorer({
     if (
       pickedSample &&
       pickedSample.modelId === selectedModelId &&
-      pickedSample.split === split &&
+      pickedSample.foldId === activeFoldId &&
       items.some((x) => x.sample_id === pickedSample.sampleId)
     ) {
       return pickedSample.sampleId;
     }
     return items[0]?.sample_id ?? null;
-  }, [items, pickedSample, selectedModelId, split]);
+  }, [items, pickedSample, selectedModelId, activeFoldId]);
 
-  const detailQuery = useEvalSampleDetail(selectedSampleId, selectedModelId, split);
+  const detailQuery = useEvalSampleDetail(
+    filterId,
+    canQuerySamples ? selectedSampleId : null,
+    selectedModelId,
+    activeFoldId,
+  );
   const rawDetail = detailQuery.data ?? null;
   const detail = useMemo(() => {
     if (!rawDetail) return null;
@@ -235,14 +264,15 @@ export function SampleExplorer({
   }, [paramMetas]);
 
   const simulatorHref = useMemo(() => {
-    if (!detail) return '/';
+    const baseHref = `/filters/${encodeURIComponent(filterId)}`;
+    if (!detail) return baseHref;
     const qs = new URLSearchParams();
     if (selectedModelId) qs.set('model_id', selectedModelId);
     for (const [k, v] of Object.entries(detail.params)) {
       qs.set(k, String(v));
     }
-    return `/?${qs.toString()}`;
-  }, [detail, selectedModelId]);
+    return `${baseHref}?${qs.toString()}`;
+  }, [detail, filterId, selectedModelId]);
 
   const activeFilterCount = useMemo(() => {
     let count = 0;
@@ -286,6 +316,54 @@ export function SampleExplorer({
     });
   };
 
+  if (!activeFold) {
+    return (
+      <section className="card stack" style={{ padding: 20, gap: 10 }}>
+        <h2 style={{ margin: 0, fontSize: 16 }}>Диагностика предсказаний по примерам</h2>
+        <p className="muted" style={{ margin: 0, fontSize: 13 }}>
+          Для данного фильтра пока нет фолдов с эталонными S-параметрами. Загрузите контрольную или
+          тестовую выборку (`.s2p`, архив или `.npz`), чтобы сравнить предсказания моделей с эталоном.
+        </p>
+        <div>
+          <button type="button" className="btn btn-primary btn-sm" onClick={onOpenCreateFold}>
+            + Создать фолд
+          </button>
+        </div>
+      </section>
+    );
+  }
+
+  if (!isModelEvaluatedOnFold) {
+    return (
+      <section className="card stack" style={{ padding: 20, gap: 10 }}>
+        <h2 style={{ margin: 0, fontSize: 16 }}>
+          Модель ещё не оценена на фолде «{activeFold.name}» ({activeFold.n_samples} пр.)
+        </h2>
+        <p className="muted" style={{ margin: 0, fontSize: 13 }}>
+          Запустите расчёт метрик и S-параметров для выбранной модели или сразу для всех моделей этого фильтра.
+        </p>
+        <div className="row-wrap" style={{ gap: 8 }}>
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            disabled={isEvaluating || !selectedModelId}
+            onClick={onEvaluateSelected}
+          >
+            ▶ Оценить выбранную модель
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={isEvaluating || modelsCount === 0}
+            onClick={onEvaluateAll}
+          >
+            ▶▶ Оценить все модели ({modelsCount})
+          </button>
+        </div>
+      </section>
+    );
+  }
+
   return (
     <section className="card">
       <div className="section-header">
@@ -296,30 +374,7 @@ export function SampleExplorer({
               ? `Показано ${items.length} из ${totalFiltered} (всего ${totalInSplit})`
               : `${items.length} / ${totalInSplit}`}
           </Badge>
-        </div>
-        <div className="row-wrap" style={{ gap: 6 }}>
-          <button
-            type="button"
-            className={`pill${split === 'val' ? ' active' : ''}`}
-            onClick={() => {
-              setSplit('val');
-              setPickedSample(null);
-            }}
-          >
-            fold_0 val
-          </button>
-          <button
-            type="button"
-            className={`pill${split === 'internal_test' ? ' active' : ''}`}
-            disabled={!allowTestEval}
-            title={!allowTestEval ? 'Заморожено на День 1 (ALLOW_TEST_EVAL=false)' : undefined}
-            onClick={() => {
-              setSplit('internal_test');
-              setPickedSample(null);
-            }}
-          >
-            internal_test 🔒
-          </button>
+          <Badge className="mono">{activeFold.name}</Badge>
         </div>
       </div>
 
@@ -515,7 +570,7 @@ export function SampleExplorer({
                       <tr
                         key={item.sample_id}
                         className={`clickable${isSel ? ' selected-row' : ''}`}
-                        onClick={() => setPickedSample({ modelId: selectedModelId, split, sampleId: item.sample_id })}
+                        onClick={() => setPickedSample({ modelId: selectedModelId, foldId: activeFoldId, sampleId: item.sample_id })}
                       >
                         <td className="mono">{item.sample_id}</td>
                         <td className="mono" title={item.full_path}>

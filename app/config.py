@@ -14,9 +14,8 @@ FRONTEND_DIST_DIR = PROJECT_ROOT / "frontend" / "dist"
 DATA_DIR = Path(os.getenv("DATA_DIR", str(PROJECT_ROOT / "data")))
 ARTIFACTS_DIR = Path(os.getenv("ARTIFACTS_DIR", str(PROJECT_ROOT / "artifacts")))
 MODELS_DIR = Path(os.getenv("MODELS_DIR", str(PROJECT_ROOT / "models")))
+PROJECTS_DIR = Path(os.getenv("PROJECTS_DIR", str(PROJECT_ROOT / "projects")))
 FOLD0_DIR = ARTIFACTS_DIR / "fold0"
-
-ALLOW_TEST_EVAL = os.getenv("ALLOW_TEST_EVAL", "false").lower() == "true"
 
 
 def _parse_optional_int(env_name: str, default: int | None) -> int | None:

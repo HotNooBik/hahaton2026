@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useSearchParams } from 'react-router';
+import { useParams, useSearchParams } from 'react-router';
 
+import { DEFAULT_FILTER_ID } from '@/api/endpoints';
 import { predictionCache } from '@/api/predictionCache';
 import { useAppConfig, useModelsPolling, useReloadModels } from '@/api/queries';
 import { AppHeader } from '@/components/layout/AppHeader';
@@ -21,12 +22,16 @@ import { useParamKeyboardControl } from './hooks/useParamKeyboardControl';
 import './simulator.css';
 
 export default function SimulatorPage() {
+  const { filterId: routeFilterId } = useParams();
+  const filterId = routeFilterId?.trim() || DEFAULT_FILTER_ID;
   const [searchParams] = useSearchParams();
-  const configQuery = useAppConfig();
-  const modelsQuery = useModelsPolling(true);
-  const reloadMutation = useReloadModels();
+  const configQuery = useAppConfig(filterId);
+  const modelsQuery = useModelsPolling(filterId, true);
+  const reloadMutation = useReloadModels(filterId);
 
   const initialized = useSimulatorStore((s) => s.initialized);
+  const storeFilterId = useSimulatorStore((s) => s.filterId);
+  const f0Ghz = useSimulatorStore((s) => s.f0Ghz);
   const splitRatio = useSimulatorStore((s) => s.splitRatio);
   const projectionMode = useSimulatorStore((s) => s.projectionMode);
   const exag = useSimulatorStore((s) => s.exag);
@@ -103,15 +108,18 @@ export default function SimulatorPage() {
   }, [fullscreenActive]);
 
   const searchKey = searchParams.toString();
+  const initKey = `${filterId}|${searchKey}`;
   const lastAppliedSearchRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (!configQuery.data) return;
-    if (lastAppliedSearchRef.current !== searchKey || !initialized) {
-      lastAppliedSearchRef.current = searchKey;
-      initFromConfig(configQuery.data, searchParams);
+    const cfg = configQuery.data;
+    if (!cfg) return;
+    if (cfg.filter_id && cfg.filter_id !== filterId) return;
+    if (lastAppliedSearchRef.current !== initKey || !initialized || storeFilterId !== filterId) {
+      lastAppliedSearchRef.current = initKey;
+      initFromConfig(cfg, searchParams, filterId);
     }
-  }, [configQuery.data, searchParams, searchKey, initialized, initFromConfig]);
+  }, [configQuery.data, filterId, initKey, searchParams, initialized, storeFilterId, initFromConfig]);
 
   const models = useMemo(
     () => modelsQuery.data?.models ?? configQuery.data?.models ?? [],
@@ -187,7 +195,13 @@ export default function SimulatorPage() {
   ]);
 
   const activeModel = models.find((m) => m.model_id === selectedModelId) ?? models[0];
-  const verdictStatus = activeModel?.verdict?.status ?? 'PENDING';
+  const hasModels = models.length > 0;
+  const verdictStatus = hasModels ? (activeModel?.verdict?.status ?? 'PENDING') : undefined;
+  const filterSpec = configQuery.data?.filter;
+  const pageTitle = filterSpec?.name ?? '3D-симулятор СВЧ-фильтра';
+  const pageSubtitle = filterSpec
+    ? `${filterSpec.f_min_ghz.toFixed(3)}–${filterSpec.f_max_ghz.toFixed(3)} ГГц (${filterSpec.n_frequencies} т., f₀ = ${filterSpec.target_freq_ghz.toFixed(2)} ГГц) · ${filterSpec.n_parameters} геом. параметров`
+    : 'Загрузка конфигурации фильтра…';
 
   const leftTzCount = prediction?.transmission_zeros.left.length ?? 0;
   const rightTzCount = prediction?.transmission_zeros.right.length ?? 0;
@@ -205,7 +219,7 @@ export default function SimulatorPage() {
       />
       <KpiCard
         compact={compact}
-        label="|S₂₁| на 12.73 ГГц"
+        label={`|S₂₁| на ${f0Ghz.toFixed(2)} ГГц`}
         value={prediction ? `${prediction.s21_f0_db.toFixed(2)} дБ` : '— дБ'}
       />
       <KpiCard
@@ -276,8 +290,9 @@ export default function SimulatorPage() {
     <div className="app-shell is-live-shell">
       <div className="container">
         <AppHeader
-          title="Суррогатный 3D-симулятор 12-резонаторного СВЧ-фильтра (Кейс 01)"
-          subtitle="Ku-диапазон 12.628–12.833 ГГц (2001 точка, f₀ = 12.73 ГГц) · 17 геометрических параметров"
+          filterId={filterId}
+          title={pageTitle}
+          subtitle={pageSubtitle}
           verdictStatus={verdictStatus}
           rightSlot={
             <SimulatorToolbar
@@ -333,6 +348,26 @@ export default function SimulatorPage() {
 
                   <div className="charts-tz-shell">
                     <div className="charts-tz-main">
+                      {!configQuery.isLoading && !hasModels ? (
+                        <div className="card-deep" style={{ padding: 20, marginBottom: 10 }}>
+                          <h3 style={{ margin: '0 0 6px', fontSize: 15 }}>
+                            Для этого фильтра пока нет суррогатных моделей
+                          </h3>
+                          <p className="muted" style={{ margin: '0 0 10px', fontSize: 13, lineHeight: 1.5 }}>
+                            3D-модель и параметры геометрии уже активны слева. Чтобы предсказывать S-параметры и
+                            нули передачи, добавьте обученную модель в папку{' '}
+                            <code className="mono">projects/{filterId}/models/</code> и нажмите «↻ Обновить».
+                          </p>
+                          <button
+                            type="button"
+                            className="btn btn-primary btn-sm"
+                            disabled={reloadMutation.isPending}
+                            onClick={handleReloadModels}
+                          >
+                            {reloadMutation.isPending ? '↻ Проверяем…' : '↻ Проверить models/'}
+                          </button>
+                        </div>
+                      ) : null}
                       <div className={isFetching ? 'charts-dimmed' : undefined}>
                         <SParamCharts
                           compact

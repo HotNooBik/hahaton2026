@@ -32,6 +32,7 @@ function buildCacheKeyForState(
   if (!modelId) return '';
   const compareId = state.compareModelId;
   return predictionCache.makeKey({
+    filterId: state.filterId,
     modelId,
     modelVersion: state.modelVersions[modelId],
     compareModelId: compareId,
@@ -45,6 +46,7 @@ function buildSweepSignature(state: ReturnType<typeof useSimulatorStore.getState
   const modelId = state.selectedModelId ?? '';
   const cmpId = state.compareModelId && state.compareModelId !== modelId ? state.compareModelId : '';
   return [
+    state.filterId,
     modelId,
     modelId ? (state.modelVersions[modelId] ?? '') : '',
     cmpId,
@@ -63,6 +65,7 @@ export function useLivePrediction(
 ): UseLivePredictionResult {
   const { suppressLoadingToast = false } = options;
   const initialized = useSimulatorStore((s) => s.initialized);
+  const filterId = useSimulatorStore((s) => s.filterId);
   const selectedModelId = useSimulatorStore((s) => s.selectedModelId);
   const compareModelId = useSimulatorStore((s) => s.compareModelId);
 
@@ -114,6 +117,7 @@ export function useLivePrediction(
     let sent: boolean;
     if (predictSocket.isConnected) {
       sent = predictSocket.prefetchSweep({
+        filterId: state.filterId,
         modelId: state.selectedModelId,
         compareModelId: state.compareModelId,
         params: state.params,
@@ -125,6 +129,7 @@ export function useLivePrediction(
       sent = true;
       void api
         .prefetchSweep({
+          filter_id: state.filterId,
           model_id: state.selectedModelId,
           compare_model_id: state.compareModelId || null,
           params: state.params,
@@ -209,6 +214,7 @@ export function useLivePrediction(
           try {
             const wsRes = await predictSocket.predict(
               {
+                filterId: state.filterId,
                 modelId: state.selectedModelId,
                 compareModelId: state.compareModelId,
                 params: target.params,
@@ -237,6 +243,20 @@ export function useLivePrediction(
 
     const state = useSimulatorStore.getState();
     if (!state.initialized) return;
+    if (!state.selectedModelId) {
+      if (abortRef.current) {
+        abortRef.current.abort();
+        abortRef.current = null;
+      }
+      requestSeqRef.current += 1;
+      inFlightRef.current = false;
+      dirtyRef.current = false;
+      setIsFetching(false);
+      setError(null);
+      setPrediction(null);
+      setComparePrediction(null);
+      return;
+    }
 
     const cacheKey = buildCacheKeyForState(state);
     if (cacheKey) {
@@ -308,6 +328,7 @@ export function useLivePrediction(
         try {
           const wsRes = await predictSocket.predict(
             {
+              filterId: state.filterId,
               modelId: state.selectedModelId,
               compareModelId: state.compareModelId,
               params: state.params,
@@ -419,7 +440,7 @@ export function useLivePrediction(
           const toastStore = useToastStore.getState();
           toastStore.upsertLoading('sim-warmup', 'Загрузка модели в память…', targets.join(' + '), 120);
           try {
-            const results = await Promise.all(targets.map((mid) => predictSocket.warmup(mid)));
+            const results = await Promise.all(targets.map((mid) => predictSocket.warmup(mid, filterId)));
             if (!mountedRef.current || wSeq !== warmupSeqRef.current) return;
             const newlyLoaded = results.filter((r) => !r.already_loaded);
             if (newlyLoaded.length > 0) {
@@ -456,7 +477,7 @@ export function useLivePrediction(
       warmingUpRef.current = false;
       useToastStore.getState().clearLoading('sim-warmup');
     };
-  }, [initialized, selectedModelId, compareModelId]);
+  }, [initialized, filterId, selectedModelId, compareModelId]);
 
   // Живое обновление графиков: сначала текущая точка, затем фоновый 1D sweep по явно выбранному параметру
   useEffect(() => {
@@ -516,6 +537,7 @@ async function runHttpPredict(
 ): Promise<[PredictResponse, PredictResponse | null]> {
   const primaryPromise = api.predict(
     {
+      filter_id: state.filterId,
       model_id: state.selectedModelId,
       params: state.params,
       check_bounds: false,
@@ -529,6 +551,7 @@ async function runHttpPredict(
     ? api
         .predict(
           {
+            filter_id: state.filterId,
             model_id: state.compareModelId,
             params: state.params,
             check_bounds: false,

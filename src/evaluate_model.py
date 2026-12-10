@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Callable
 import json
 from pathlib import Path
 import sys
@@ -24,6 +25,7 @@ from src.inference import (  # noqa: E402
     max_sigma_max_np,
     to_db_clipped,
 )
+from src.model_interface import BaseSurrogateModel  # noqa: E402
 from src.model_registry import load_model_from_dir  # noqa: E402
 
 
@@ -83,90 +85,123 @@ def verify_contract(model_dir: Path, device: str = "auto") -> None:
     )
 
 
-def evaluate_model(
-    model_dir: Path,
+def _predict_chunk(
+    model: BaseSurrogateModel,
+    chunk_x: np.ndarray,
+    f_hz: np.ndarray,
     *,
-    split: str = "val",
-    device: str = "auto",
-    bench_runs: int = 50,
-    allow_test_eval: bool = False,
-) -> dict:
-    """Run full Day-1 evaluation and benchmarking on a black-box model in models/<id>/."""
-    model_dir = model_dir.resolve()
-    if split == "internal_test" and not allow_test_eval:
-        raise PermissionError("internal_test is locked for Day 1; use --split val.")
-    if split != "val":
-        raise ValueError(f"Unsupported split: {split}")
+    check_bounds: bool,
+) -> np.ndarray:
+    if chunk_x.shape[1] == len(ref.PARAMETER_NAMES) and len(f_hz) == ref.N_FREQUENCIES:
+        return model.predict(chunk_x, f_hz=f_hz, check_bounds=check_bounds)
+    arr = np.asarray(model.predict_raw(chunk_x.astype(np.float64, copy=False), f_hz), dtype=np.complex128)
+    expected = (len(chunk_x), len(f_hz), 2, 2)
+    if arr.shape != expected:
+        raise ValueError(f"{model.model_id}: expected shape {expected}, got {arr.shape}")
+    if not np.isfinite(arr).all():
+        raise ValueError(f"{model.model_id}: NaN or Inf detected in predicted S-parameters")
+    return arr
 
-    artifacts_dir = PROJECT_ROOT / "artifacts"
-    splits = json.loads((artifacts_dir / "splits.json").read_text(encoding="utf-8"))
-    fold_name = "fold_0"
-    meta_path = model_dir / "train_meta.json"
-    if meta_path.exists():
-        meta = json.loads(meta_path.read_text(encoding="utf-8"))
-        fold_name = str(meta.get("fold", "fold_0"))
-    if fold_name not in splits["folds"]:
-        fold_name = "fold_0"
 
-    val_idx = np.asarray(splits["folds"][fold_name]["val"], dtype=np.int64)
-    test_set = set(splits["internal_test"])
-    assert len(set(val_idx.tolist()) & test_set) == 0, "Data leakage detected!"
+def compute_eval_diagnostics(
+    model: BaseSurrogateModel,
+    X_val: np.ndarray,
+    S_val: np.ndarray,
+    f_hz: np.ndarray,
+    val_filenames: list[str] | np.ndarray,
+    *,
+    split_label: str,
+    dataset_indices: np.ndarray | None = None,
+    bench_runs: int = 20,
+    target_f0_hz: float = TARGET_F0_HZ,
+    passband_window_hz: tuple[float, float] = PASSBAND_WINDOW_HZ,
+    check_bounds: bool = False,
+    existing_benchmarks: dict | None = None,
+    load_ms: float | None = None,
+    progress_cb: Callable[[int, int], None] | None = None,
+) -> tuple[dict, np.ndarray]:
+    """Вычисляет диагностику и предсказания (N, F, 2, 2) для произвольного фолда без привязки к файлам."""
+    n_samples = len(X_val)
+    if n_samples == 0 or len(S_val) != n_samples or len(val_filenames) != n_samples:
+        raise ValueError("Размеры X_val, S_val и val_filenames должны совпадать и быть > 0.")
 
-    with np.load(artifacts_dir / "dataset.npz") as ds:
-        f_hz = ds["f_hz"].astype(np.float64)
-        X_val = ds["X"][val_idx].astype(np.float64)
-        S_val = ds["S"][val_idx]
-        val_filenames = ds["filenames"][val_idx]
-
-    t_load0 = time.perf_counter()
-    model = load_model_from_dir(model_dir, device=device)
-    _sync_if_cuda(model.device)
-    load_ms = (time.perf_counter() - t_load0) * 1000.0
+    f_hz_arr = np.asarray(f_hz, dtype=np.float64)
+    X_arr = np.asarray(X_val, dtype=np.float64)
+    S_arr = np.asarray(S_val, dtype=np.complex128)
+    idx_arr = (
+        np.arange(n_samples, dtype=np.int64)
+        if dataset_indices is None
+        else np.asarray(dataset_indices, dtype=np.int64)
+    )
 
     # Warmup
-    _ = model.predict(X_val[:2], f_hz=f_hz)
+    _ = _predict_chunk(model, X_arr[: min(2, n_samples)], f_hz_arr, check_bounds=check_bounds)
     _sync_if_cuda(model.device)
 
-    # Full validation inference in chunks of 250
-    preds_list = []
+    preds_list: list[np.ndarray] = []
     t_inf0 = time.perf_counter()
-    for start in range(0, len(X_val), 250):
-        preds_list.append(model.predict(X_val[start : start + 250], f_hz=f_hz))
+    done = 0
+    for start in range(0, n_samples, 250):
+        chunk = X_arr[start : start + 250]
+        preds_list.append(_predict_chunk(model, chunk, f_hz_arr, check_bounds=check_bounds))
+        done += len(chunk)
+        if progress_cb is not None:
+            progress_cb(done, n_samples)
     _sync_if_cuda(model.device)
-    batch1000_ms = (time.perf_counter() - t_inf0) * 1000.0
+    batch_all_ms = (time.perf_counter() - t_inf0) * 1000.0
     S_pred = np.concatenate(preds_list, axis=0)
 
-    assert S_pred.shape == S_val.shape
-    assert np.isfinite(S_pred).all()
+    if S_pred.shape != S_arr.shape:
+        raise ValueError(f"Форма прогноза {S_pred.shape} не совпадает с эталоном {S_arr.shape}.")
+    if not np.isfinite(S_pred).all():
+        raise ValueError("В прогнозе S-параметров обнаружены NaN или Inf.")
     reciprocity_diff = float(np.max(np.abs(S_pred[:, :, 0, 1] - S_pred[:, :, 1, 0])))
 
-    # Single-sample latency benchmark
-    n_runs = max(10, bench_runs)
-    for _ in range(10):
-        _ = model.predict(X_val[0], f_hz=f_hz)
-    _sync_if_cuda(model.device)
-    t_b1 = time.perf_counter()
-    for _ in range(n_runs):
-        _ = model.predict(X_val[0], f_hz=f_hz)
-    _sync_if_cuda(model.device)
-    batch1_ms = ((time.perf_counter() - t_b1) / n_runs) * 1000.0
+    benchmarks = dict(existing_benchmarks) if existing_benchmarks else {}
+    if bench_runs > 0:
+        x_one = X_arr[:1]
+        for _ in range(min(5, bench_runs)):
+            _ = _predict_chunk(model, x_one, f_hz_arr, check_bounds=check_bounds)
+        _sync_if_cuda(model.device)
+        t_b1 = time.perf_counter()
+        for _ in range(bench_runs):
+            _ = _predict_chunk(model, x_one, f_hz_arr, check_bounds=check_bounds)
+        _sync_if_cuda(model.device)
+        batch1_ms = ((time.perf_counter() - t_b1) / bench_runs) * 1000.0
 
-    ref_metrics = ref.response_metrics(S_val, S_pred)
-    sse_all = ref.per_sample_squared_error(S_val, S_pred)
-    t_sel = S_val[:, :, [0, 1, 1], [0, 0, 1]]
+        hw_now = collect_hardware_info()
+        bench_key = f"{hw_now['hostname']}_{model.device}"
+        entry_bench: dict[str, object] = {
+            "device": model.device,
+            "hostname": hw_now["hostname"],
+            "gpu_name": hw_now["gpu_name"],
+            "cpu_model": hw_now["cpu_model"],
+            "batch1_ms": round(batch1_ms, 4),
+            "batch1000_ms": round(batch_all_ms, 3),
+            "speedup_vs_5min_em_batch1": round((300.0 * 1000.0) / batch1_ms, 1),
+        }
+        if load_ms is not None:
+            entry_bench["load_ms"] = round(load_ms, 2)
+        benchmarks[bench_key] = entry_bench
+
+    ref_metrics = ref.response_metrics(S_arr, S_pred)
+    sse_all = ref.per_sample_squared_error(S_arr, S_pred)
+    t_sel = S_arr[:, :, [0, 1, 1], [0, 0, 1]]
     p_sel = S_pred[:, :, [0, 1, 1], [0, 0, 1]]
     mae_mag_all = np.mean(np.abs(np.abs(p_sel) - np.abs(t_sel)), axis=(1, 2))
 
-    f0_idx = int(np.argmin(np.abs(f_hz - TARGET_F0_HZ)))
-    pb_mask = (f_hz >= PASSBAND_WINDOW_HZ[0]) & (f_hz <= PASSBAND_WINDOW_HZ[1])
-    f_ghz = f_hz / 1e9
+    f0_idx = int(np.argmin(np.abs(f_hz_arr - target_f0_hz)))
+    pb_mask = (f_hz_arr >= passband_window_hz[0]) & (f_hz_arr <= passband_window_hz[1])
+    if not np.any(pb_mask):
+        pb_mask = np.ones_like(f_hz_arr, dtype=bool)
+    f_ghz = f_hz_arr / 1e9
 
     sample_rows = []
     valid_tz_shifts = []
     passband_edge_errs = []
 
-    for i in range(len(val_idx)):
-        s21_t_db = to_db_clipped(S_val[i, :, 1, 0])
+    for i in range(n_samples):
+        s21_t_db = to_db_clipped(S_arr[i, :, 1, 0])
         s21_p_db = to_db_clipped(S_pred[i, :, 1, 0])
 
         target_diff = float(abs(s21_p_db[f0_idx] - s21_t_db[f0_idx]))
@@ -180,8 +215,8 @@ def evaluate_model(
             )
             passband_edge_errs.append(edge_err)
 
-        tz_t = extract_transmission_zeros(f_hz, s21_t_db)
-        tz_p = extract_transmission_zeros(f_hz, s21_p_db)
+        tz_t = extract_transmission_zeros(f_hz_arr, s21_t_db)
+        tz_p = extract_transmission_zeros(f_hz_arr, s21_p_db)
 
         cd_l, sh_l, dd_l = _match_tz_side(tz_t["left"], tz_p["left"])
         cd_r, sh_r, dd_r = _match_tz_side(tz_t["right"], tz_p["right"])
@@ -196,7 +231,7 @@ def evaluate_model(
         sample_rows.append(
             {
                 "sample_id": i,
-                "dataset_idx": int(val_idx[i]),
+                "dataset_idx": int(idx_arr[i]),
                 "filename": str(val_filenames[i]),
                 "sse": round(float(sse_all[i]), 6),
                 "mae_mag": round(float(mae_mag_all[i]), 6),
@@ -240,19 +275,24 @@ def evaluate_model(
     pb_edge_p95 = float(np.percentile(passband_edge_errs, 95)) if passband_edge_errs else 999.0
     target_diffs = np.array([r["target_freq_db_diff"] for r in sample_rows], dtype=np.float64)
 
-    verdict_status, verdict_reason = decide_verdict(
-        val_r2=float(ref_metrics["r2"]),
-        val_mae=float(ref_metrics["magnitude_mae"]),
-        svd_r2=1.0,
-        passband_edge_median_mhz=pb_edge_med,
-        tz_median_mhz=tz_median_mhz,
-    )
+    val_r2 = None if ref_metrics["r2"] is None else float(ref_metrics["r2"])
+    val_mae = float(ref_metrics["magnitude_mae"])
+    if val_r2 is None:
+        verdict_status, verdict_reason = "DEBUG", "Недостаточно примеров (N=1) для расчёта R²"
+    else:
+        verdict_status, verdict_reason = decide_verdict(
+            val_r2=val_r2,
+            val_mae=val_mae,
+            svd_r2=1.0,
+            passband_edge_median_mhz=pb_edge_med,
+            tz_median_mhz=tz_median_mhz,
+        )
 
     physics_checks = {
         "nan_inf_count": 0,
         "max_reciprocity_diff": reciprocity_diff,
         "max_sigma_max_pred": round(float(np.max(per_sample_smax)), 6),
-        "max_sigma_max_true": round(max_sigma_max_np(S_val), 6),
+        "max_sigma_max_true": round(max_sigma_max_np(S_arr), 6),
         "n_over_1_005": int(np.sum(per_sample_smax > 1.005)),
         "sse_median": round(float(np.median(sse_all)), 6),
         "sse_p95": round(float(np.percentile(sse_all, 95)), 6),
@@ -267,42 +307,22 @@ def evaluate_model(
         "target_db_diff_p95": round(float(np.percentile(target_diffs, 95)), 4),
     }
 
-    diag_path = model_dir / "eval_diagnostics.json"
-    existing_benchmarks = {}
-    if diag_path.exists():
-        old_diag = json.loads(diag_path.read_text(encoding="utf-8"))
-        existing_benchmarks = old_diag.get("inference_benchmarks", {})
-
-    hw_now = collect_hardware_info()
-    bench_key = f"{hw_now['hostname']}_{model.device}"
-    existing_benchmarks[bench_key] = {
-        "device": model.device,
-        "hostname": hw_now["hostname"],
-        "gpu_name": hw_now["gpu_name"],
-        "cpu_model": hw_now["cpu_model"],
-        "load_ms": round(load_ms, 2),
-        "batch1_ms": round(batch1_ms, 4),
-        "batch1000_ms": round(batch1000_ms, 3),
-        "speedup_vs_5min_em_batch1": round((300.0 * 1000.0) / batch1_ms, 1),
-    }
-
-    np.savez(model_dir / "val_predictions.npz", S_pred=S_pred, val_idx=val_idx)
-
+    hist_bins = min(30, max(1, n_samples))
     diag = {
         "model_id": model.model_id,
-        "split": f"{fold_name}_{split}",
-        "n_samples": int(len(val_idx)),
-        "val_r2": float(ref_metrics["r2"]),
-        "val_magnitude_mae": float(ref_metrics["magnitude_mae"]),
+        "split": split_label,
+        "n_samples": int(n_samples),
+        "val_r2": val_r2,
+        "val_magnitude_mae": val_mae,
         "verdict": {
             "status": verdict_status,
             "reason": verdict_reason,
         },
         "physics_checks": physics_checks,
-        "inference_benchmarks": existing_benchmarks,
+        "inference_benchmarks": benchmarks,
         "histograms": {
-            "sse": _make_histogram(sse_all, bins=30),
-            "mae_mag": _make_histogram(mae_mag_all, bins=30),
+            "sse": _make_histogram(sse_all, bins=hist_bins),
+            "mae_mag": _make_histogram(mae_mag_all, bins=hist_bins),
         },
         "top_lists": {
             "best": best_sorted,
@@ -312,12 +332,71 @@ def evaluate_model(
         },
         "samples": sample_rows,
     }
+    return diag, S_pred.astype(np.complex64)
+
+
+def evaluate_model(
+    model_dir: Path,
+    *,
+    fold_name: str | None = None,
+    device: str = "auto",
+    bench_runs: int = 50,
+) -> dict:
+    """Run full evaluation and benchmarking on a black-box model in models/<id>/."""
+    model_dir = model_dir.resolve()
+    artifacts_dir = PROJECT_ROOT / "artifacts"
+    splits = json.loads((artifacts_dir / "splits.json").read_text(encoding="utf-8"))
+
+    resolved_fold = fold_name
+    if resolved_fold is None:
+        meta_path = model_dir / "train_meta.json"
+        if meta_path.exists():
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            resolved_fold = str(meta.get("fold", "fold_0"))
+    if not resolved_fold or resolved_fold not in splits["folds"]:
+        resolved_fold = "fold_0"
+
+    val_idx = np.asarray(splits["folds"][resolved_fold]["val"], dtype=np.int64)
+    with np.load(artifacts_dir / "dataset.npz") as ds:
+        f_hz = ds["f_hz"].astype(np.float64)
+        X_val = ds["X"][val_idx].astype(np.float64)
+        S_val = ds["S"][val_idx]
+        val_filenames = [str(x) for x in ds["filenames"][val_idx]]
+
+    t_load0 = time.perf_counter()
+    model = load_model_from_dir(model_dir, device=device)
+    _sync_if_cuda(model.device)
+    load_ms = (time.perf_counter() - t_load0) * 1000.0
+
+    diag_path = model_dir / "eval_diagnostics.json"
+    existing_benchmarks = {}
+    if diag_path.exists():
+        old_diag = json.loads(diag_path.read_text(encoding="utf-8"))
+        existing_benchmarks = old_diag.get("inference_benchmarks", {})
+
+    diag, s_pred = compute_eval_diagnostics(
+        model,
+        X_val,
+        S_val,
+        f_hz,
+        val_filenames,
+        split_label=f"{resolved_fold}_val",
+        dataset_indices=val_idx,
+        bench_runs=max(10, bench_runs),
+        check_bounds=True,
+        existing_benchmarks=existing_benchmarks,
+        load_ms=load_ms,
+    )
+
+    np.savez(model_dir / "val_predictions.npz", S_pred=s_pred, val_idx=val_idx)
     diag_path.write_text(json.dumps(diag, ensure_ascii=False, indent=2), encoding="utf-8")
 
+    b_entries = list(diag["inference_benchmarks"].values())
+    b1 = b_entries[-1]["batch1_ms"] if b_entries else 0.0
     print(
         f"[EVAL DONE] {model.model_id} | device={model.device} | "
         f"R2={diag['val_r2']:.6f} | MagMAE={diag['val_magnitude_mae']:.5f} | "
-        f"b1={batch1_ms:.3f} ms | b1000={batch1000_ms:.1f} ms | verdict={verdict_status}"
+        f"b1={b1:.3f} ms | verdict={diag['verdict']['status']}"
     )
     card_path = model_dir / "MODEL_CARD.md"
     if not card_path.exists() or len(card_path.read_text(encoding="utf-8").strip()) < 100:
@@ -331,11 +410,10 @@ def evaluate_model(
 def main() -> None:
     parser = argparse.ArgumentParser(description="Evaluate a black-box model in models/<id>/")
     parser.add_argument("model_dir", type=Path, help="Path to models/<model_id>")
-    parser.add_argument("--split", default="val", choices=["val", "internal_test"])
+    parser.add_argument("--fold", default=None, help="Fold name from artifacts/splits.json (default from train_meta or fold_0)")
     parser.add_argument("--device", default="auto", choices=["auto", "cuda", "cpu", "numpy"])
     parser.add_argument("--verify-only", action="store_true", help="Only run fast contract check")
     parser.add_argument("--bench-runs", type=int, default=50, help="Single-sample timing repetitions")
-    parser.add_argument("--allow-test-eval", action="store_true", help="Day 2 flag only")
     args = parser.parse_args()
 
     if args.verify_only:
@@ -343,10 +421,9 @@ def main() -> None:
     else:
         evaluate_model(
             args.model_dir,
-            split=args.split,
+            fold_name=args.fold,
             device=args.device,
             bench_runs=args.bench_runs,
-            allow_test_eval=args.allow_test_eval,
         )
 
 

@@ -275,7 +275,13 @@ class PredictSocketClient {
   }
 
   predict(
-    req: { modelId: string | null; compareModelId: string; params: ParamValues; checkBounds?: boolean },
+    req: {
+      filterId?: string | null;
+      modelId: string | null;
+      compareModelId: string;
+      params: ParamValues;
+      checkBounds?: boolean;
+    },
     fGhz: number[],
   ): Promise<{ primary: PredictResponse; compare: PredictResponse | null }> {
     const ws = this.ws;
@@ -298,6 +304,7 @@ class PredictSocketClient {
           JSON.stringify({
             type: 'predict',
             req_id: reqId,
+            filter_id: req.filterId ?? null,
             model_id: req.modelId,
             compare_model_id: req.compareModelId,
             params: req.params,
@@ -312,10 +319,10 @@ class PredictSocketClient {
     });
   }
 
-  async warmup(modelId: string): Promise<WarmupResponse> {
+  async warmup(modelId: string, filterId?: string | null): Promise<WarmupResponse> {
     const ws = this.ws;
     if (!ws || ws.readyState !== WebSocket.OPEN) {
-      return api.warmupModel(modelId);
+      return api.warmupModel(modelId, filterId);
     }
 
     const reqId = this.nextReqId++;
@@ -328,17 +335,25 @@ class PredictSocketClient {
         }, 20_000);
 
         this.pending.set(reqId, { kind: 'warmup', resolve, reject, timer });
-        ws.send(JSON.stringify({ type: 'warmup', req_id: reqId, model_id: modelId }));
+        ws.send(
+          JSON.stringify({
+            type: 'warmup',
+            req_id: reqId,
+            filter_id: filterId ?? null,
+            model_id: modelId,
+          }),
+        );
       });
     } catch (err) {
       if (err instanceof WsTransportError) {
-        return api.warmupModel(modelId);
+        return api.warmupModel(modelId, filterId);
       }
       throw err;
     }
   }
 
   prefetchSweep(req: {
+    filterId?: string | null;
     modelId: string | null;
     compareModelId: string;
     params: ParamValues;
@@ -358,6 +373,7 @@ class PredictSocketClient {
         JSON.stringify({
           type: 'prefetch_sweep',
           req_id: reqId,
+          filter_id: req.filterId ?? null,
           model_id: req.modelId,
           compare_model_id: req.compareModelId,
           params: req.params,

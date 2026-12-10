@@ -15,7 +15,7 @@ services:
       DATA_DIR: /workspace/data
       ARTIFACTS_DIR: /workspace/artifacts
       MODELS_DIR: /workspace/models
-      ALLOW_TEST_EVAL: "${ALLOW_TEST_EVAL:-false}"
+      PROJECTS_DIR: /workspace/projects
       # Размер серверного кеша предсказаний S-параметров в МБ (по умолчанию 2048 МБ = 2 ГБ, ~40 000 наборов).
       # Переопределение: PREDICT_CACHE_MAX_MB=4096 docker compose up -d
       PREDICT_CACHE_MAX_MB: "${PREDICT_CACHE_MAX_MB:-2048}"
@@ -24,6 +24,7 @@ services:
       - ./ml:/workspace/ml
       - ./src:/workspace/src
       - ./models:/workspace/models
+      - ./projects:/workspace/projects
       - ./data:/workspace/data:ro
       - ./artifacts:/workspace/artifacts
     command:

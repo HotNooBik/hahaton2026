@@ -161,6 +161,7 @@ export function FullscreenWorkspace({
   comparePrediction,
   isFetching = false,
 }: FullscreenWorkspaceProps) {
+  const paramCount = useSimulatorStore((s) => s.paramMetas.length);
   const [workspace, setWorkspace] = useState<WorkspaceState>(createInitialWorkspaceState);
 
   const dockRef = useRef<HTMLDivElement | null>(null);
@@ -856,10 +857,10 @@ export function FullscreenWorkspace({
               type="button"
               className="cad-dock-tab"
               onClick={restoreParamsWin}
-              title="Развернуть большое окно со всеми 17 параметрами фильтра"
+              title={`Развернуть большое окно со всеми (${paramCount}) параметрами фильтра`}
             >
               <span>📋</span>
-              <span>Все параметры (17)</span>
+              <span>Все параметры ({paramCount})</span>
             </button>
           ) : null}
 

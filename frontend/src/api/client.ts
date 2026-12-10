@@ -28,13 +28,14 @@ async function extractErrorMessage(resp: Response): Promise<string> {
   return `HTTP ${resp.status} ${resp.statusText}`.trim();
 }
 
-/** Тонкая обёртка над fetch: JSON in/out, единый тип ошибки, поддержка AbortSignal. */
+/** Тонкая обёртка над fetch: JSON и FormData in/out, единый тип ошибки, поддержка AbortSignal. */
 export async function requestJson<T>(url: string, { method = 'GET', body, signal }: RequestOptions = {}): Promise<T> {
+  const isFormData = typeof FormData !== 'undefined' && body instanceof FormData;
   const resp = await fetch(url, {
     method,
     signal,
-    headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
-    body: body === undefined ? undefined : JSON.stringify(body),
+    headers: body === undefined || isFormData ? undefined : { 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : isFormData ? (body as FormData) : JSON.stringify(body),
   });
   if (!resp.ok) {
     throw new ApiError(resp.status, await extractErrorMessage(resp));

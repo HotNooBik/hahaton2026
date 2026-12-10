@@ -92,6 +92,14 @@ class PredictionCache:
             self._entries.clear()
             self._current_bytes = 0
 
+    def delete_prefix(self, prefix: str) -> int:
+        with self._lock:
+            to_delete = [key for key in self._entries if key[0].startswith(prefix)]
+            for key in to_delete:
+                _, _, entry_bytes = self._entries.pop(key)
+                self._current_bytes = max(0, self._current_bytes - entry_bytes)
+            return len(to_delete)
+
     def stats(self) -> dict[str, int | float | None]:
         with self._lock:
             return {

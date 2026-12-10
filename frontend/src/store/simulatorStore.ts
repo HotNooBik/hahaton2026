@@ -1,6 +1,15 @@
 import { create } from 'zustand';
 
-import type { AppConfig, ModelEntry, ParameterMeta, ParamName, ParamValues } from '@/api/types';
+import { DEFAULT_FILTER_ID } from '@/api/endpoints';
+import type {
+  AppConfig,
+  FilterSpec,
+  FilterTopology,
+  ModelEntry,
+  ParameterMeta,
+  ParamName,
+  ParamValues,
+} from '@/api/types';
 import type { HoveredElementInfo } from '@/domain/filterGeometry';
 import type { HighlightedTz, SParamKey, VisibleSParams, ZoomMode } from '@/domain/sparamMetrics';
 
@@ -27,6 +36,11 @@ function roundTo4(v: number): number {
 
 export interface SimulatorState {
   initialized: boolean;
+  filterId: string;
+  filterSpec: FilterSpec | null;
+  topology: FilterTopology | null;
+  f0Ghz: number;
+  bandwidthMhz: number;
   fGhz: number[];
   params: ParamValues;
   base: ParamValues;
@@ -52,7 +66,7 @@ export interface SimulatorState {
   customXRange: [number, number] | null;
   highlightedTz: HighlightedTz;
 
-  initFromConfig: (config: AppConfig, searchParams: URLSearchParams) => void;
+  initFromConfig: (config: AppConfig, searchParams: URLSearchParams, filterId?: string | null) => void;
   setParam: (name: ParamName, value: number) => void;
   stepParam: (name: ParamName, deltaSteps: number) => void;
   resetToBase: () => void;
@@ -79,6 +93,11 @@ export interface SimulatorState {
 
 export const useSimulatorStore = create<SimulatorState>((set, get) => ({
   initialized: false,
+  filterId: DEFAULT_FILTER_ID,
+  filterSpec: null,
+  topology: null,
+  f0Ghz: 12.73,
+  bandwidthMhz: 100,
   fGhz: [],
   params: {},
   base: {},
@@ -104,7 +123,11 @@ export const useSimulatorStore = create<SimulatorState>((set, get) => ({
   customXRange: null,
   highlightedTz: null,
 
-  initFromConfig: (config, searchParams) => {
+  initFromConfig: (config, searchParams, filterIdOverride) => {
+    const resolvedFilterId = filterIdOverride?.trim() || config.filter_id || DEFAULT_FILTER_ID;
+    const prevState = get();
+    const isFilterChanged = !prevState.initialized || prevState.filterId !== resolvedFilterId;
+
     const base: ParamValues = {};
     const params: ParamValues = {};
 
@@ -121,8 +144,11 @@ export const useSimulatorStore = create<SimulatorState>((set, get) => ({
 
     const reqModel = searchParams.get('model_id');
     const validIds = new Set(config.models.map((m) => m.model_id));
-    const currentSel = get().selectedModelId;
+    const currentSel = isFilterChanged ? null : prevState.selectedModelId;
     let nextModelId: string | null = config.default_model_id || config.models[0]?.model_id || null;
+    if (nextModelId && !validIds.has(nextModelId)) {
+      nextModelId = config.models[0]?.model_id ?? null;
+    }
     if (reqModel && validIds.has(reqModel)) {
       nextModelId = reqModel;
     } else if (currentSel && validIds.has(currentSel)) {
@@ -136,17 +162,26 @@ export const useSimulatorStore = create<SimulatorState>((set, get) => ({
 
     set({
       initialized: true,
+      filterId: resolvedFilterId,
+      filterSpec: config.filter ?? null,
+      topology: config.topology ?? null,
+      f0Ghz: config.f0_ghz ?? 12.73,
+      bandwidthMhz: config.bandwidth_mhz ?? 100,
       fGhz: config.f_ghz,
       base,
       params,
       paramMetas: config.parameters,
       paramOrder: config.parameter_names,
       selectedModelId: nextModelId,
+      compareModelId: isFilterChanged ? '' : prevState.compareModelId,
       modelVersions: versions,
       activeParam: config.parameters[0]?.name ?? 'cavity_l1',
       selectedParam: null,
       sweepParam: null,
       tzDrawerOpen: false,
+      hoveredElement: isFilterChanged ? null : prevState.hoveredElement,
+      customXRange: isFilterChanged ? null : prevState.customXRange,
+      highlightedTz: isFilterChanged ? null : prevState.highlightedTz,
     });
   },
 

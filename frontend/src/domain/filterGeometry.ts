@@ -1,4 +1,4 @@
-import type { ParamName, ParamValues } from '@/api/types';
+import type { FilterTopology, ParamName, ParamValues } from '@/api/types';
 
 export const CAVITY_NAMES: readonly ParamName[] = [
   'cavity_l1',
@@ -34,6 +34,20 @@ export const CROSS_IRIS_DEFS: readonly CrossIrisDef[] = [
 ] as const;
 
 export const ALL_MAIN_IRIS_NAMES: readonly ParamName[] = [...MAIN_IRIS_NAMES, END_IRIS_NAME] as const;
+
+export const DEFAULT_TOPOLOGY: FilterTopology = {
+  kind: 'symmetric_u',
+  n_cavities: 12,
+  half_cavities: 6,
+  cross_couplings: [
+    [2, 11],
+    [3, 10],
+    [4, 9],
+    [5, 8],
+  ],
+  waveguide_w_mm: 19.05,
+  waveguide_h_mm: 9.525,
+};
 
 export type Vec3 = [number, number, number];
 
@@ -74,6 +88,8 @@ export interface FilterLayout3D {
   crossIrises: Iris3DItem[];
   ports: [Port3DItem, Port3DItem];
   totalLength: number;
+  halfCavities: number;
+  nCavities: number;
 }
 
 export interface HoveredElementInfo {
@@ -89,33 +105,35 @@ export function visualLength(name: ParamName, params: ParamValues, base: ParamVa
   return b + (p - b) * exag;
 }
 
-const MAIN_IRIS_LABELS_RU: Record<string, { arm0: string; arm1: string }> = {
-  iris_h01: { arm0: 'Входная диафрагма 0–1 (Порт 1)', arm1: 'Выходная диафрагма 12–0 (Порт 2)' },
-  iris_h12: { arm0: 'Диафрагма связи 1–2', arm1: 'Диафрагма связи 11–12' },
-  iris_h23: { arm0: 'Диафрагма связи 2–3', arm1: 'Диафрагма связи 10–11' },
-  iris_h34: { arm0: 'Диафрагма связи 3–4', arm1: 'Диафрагма связи 9–10' },
-  iris_h45: { arm0: 'Диафрагма связи 4–5', arm1: 'Диафрагма связи 8–9' },
-  iris_h56: { arm0: 'Диафрагма связи 5–6', arm1: 'Диафрагма связи 7–8' },
-};
-
 /**
- * Единый расчёт геометрии U-образного 12-резонаторного волноводного фильтра (сечение 8 × 16 мм)
- * для 3D-сцены. Симметричные ветви: 1..6 (ряд 0) и 12..7 (ряд 1).
+ * Единый расчёт геометрии симметричного U-образного волноводного фильтра для 3D-сцены.
+ * Поддерживает произвольное чётное число резонаторов 4..20 и произвольный набор перекрёстных связей.
  */
-export function computeFilterLayout3D(params: ParamValues, base: ParamValues, exag: number): FilterLayout3D {
-  const lengths = CAVITY_NAMES.map((n) => Math.max(4, visualLength(n, params, base, exag)));
+export function computeFilterLayout3D(
+  params: ParamValues,
+  base: ParamValues,
+  exag: number,
+  topology?: FilterTopology | null,
+): FilterLayout3D {
+  const topo = topology ?? DEFAULT_TOPOLOGY;
+  const half = Math.max(2, topo.half_cavities);
+  const n = half * 2;
+
+  const cavNames = Array.from({ length: half }, (_, i) => `cavity_l${i + 1}`);
+  const lengths = cavNames.map((paramName) => Math.max(4, visualLength(paramName, params, base, exag)));
   const totalL = lengths.reduce((acc, v) => acc + v, 0);
   const xStart = -totalL / 2;
-  const cavW = 16.0;
-  const cavH = 8.0;
-  const wallGap = 2.6;
+
+  const cavW = Math.max(8, Math.min(28, topo.waveguide_w_mm * (16 / 19.05)));
+  const cavH = Math.max(4, Math.min(14, topo.waveguide_h_mm * (8 / 9.525)));
+  const wallGap = Math.max(1.8, cavW * 0.1625);
   const zRow0 = -(cavW / 2 + wallGap / 2);
   const zRow1 = +(cavW / 2 + wallGap / 2);
 
   const centersX: number[] = [];
   const boundsX: number[] = [xStart];
   let curX = xStart;
-  for (let i = 0; i < 6; i++) {
+  for (let i = 0; i < half; i++) {
     const len = lengths[i] ?? 16;
     centersX.push(curX + len / 2);
     curX += len;
@@ -125,12 +143,12 @@ export function computeFilterLayout3D(params: ParamValues, base: ParamValues, ex
   const cavities: Cavity3DItem[] = [];
   for (let row = 0 as 0 | 1; row <= 1; row = (row + 1) as 0 | 1) {
     const zCenter = row === 0 ? zRow0 : zRow1;
-    for (let i = 0; i < 6; i++) {
-      const paramName = CAVITY_NAMES[i] ?? 'cavity_l1';
+    for (let i = 0; i < half; i++) {
+      const paramName = cavNames[i] ?? 'cavity_l1';
       const len = lengths[i] ?? 16;
       const cx = centersX[i] ?? 0;
-      const cavityNumber = row === 0 ? i + 1 : 12 - i;
-      const pairedCavityNumber = row === 0 ? 12 - i : i + 1;
+      const cavityNumber = row === 0 ? i + 1 : n - i;
+      const pairedCavityNumber = row === 0 ? n - i : i + 1;
       cavities.push({
         id: `cav_${cavityNumber}`,
         paramName,
@@ -146,68 +164,83 @@ export function computeFilterLayout3D(params: ParamValues, base: ParamValues, ex
     }
   }
 
+  const maxAperture = cavW - 0.5;
   const mainIrises: Iris3DItem[] = [];
-  MAIN_IRIS_NAMES.forEach((name, idx) => {
-    const hVis = Math.max(1.0, Math.min(15.5, visualLength(name, params, base, exag)));
+  for (let idx = 0; idx < half; idx++) {
+    const name = idx === 0 ? 'iris_h01' : `iris_h${idx}${idx + 1}`;
+    const hVis = Math.max(1.0, Math.min(maxAperture, visualLength(name, params, base, exag)));
     const bx = boundsX[idx] ?? xStart;
-    const labels = MAIN_IRIS_LABELS_RU[name];
+    const arm0Title =
+      idx === 0
+        ? 'Входная диафрагма 0–1 (Порт 1)'
+        : `Диафрагма связи ${idx}–${idx + 1}`;
+    const arm1Title =
+      idx === 0
+        ? `Выходная диафрагма ${n}–0 (Порт 2)`
+        : `Диафрагма связи ${n - idx}–${n - idx + 1}`;
     mainIrises.push(
       {
         id: `${name}_arm0`,
         paramName: name,
-        titleRu: labels?.arm0 ?? `Диафрагма ${name}`,
-        subtitleRu: 'Верхнее плечо (1–6)',
+        titleRu: arm0Title,
+        subtitleRu: `Верхнее плечо (1–${half})`,
         position: [bx, 0, zRow0],
         size: [1.0, cavH * 0.9, hVis],
       },
       {
         id: `${name}_arm1`,
         paramName: name,
-        titleRu: labels?.arm1 ?? `Диафрагма ${name}`,
-        subtitleRu: 'Нижнее плечо (12–7)',
+        titleRu: arm1Title,
+        subtitleRu: `Нижнее плечо (${n}–${half + 1})`,
         position: [bx, 0, zRow1],
         size: [1.0, cavH * 0.9, hVis],
       },
     );
-  });
+  }
 
-  const h67 = Math.max(1.0, Math.min(15.5, visualLength(END_IRIS_NAME, params, base, exag)));
-  const endBoundX = boundsX[6] ?? xStart + totalL;
+  const endIrisName = `iris_h${half}${half + 1}`;
+  const hEnd = Math.max(1.0, Math.min(maxAperture, visualLength(endIrisName, params, base, exag)));
+  const endBoundX = boundsX[half] ?? xStart + totalL;
   const endIris: Iris3DItem = {
-    id: END_IRIS_NAME,
-    paramName: END_IRIS_NAME,
-    titleRu: 'Торцевая диафрагма поворота 6–7',
+    id: endIrisName,
+    paramName: endIrisName,
+    titleRu: `Торцевая диафрагма поворота ${half}–${half + 1}`,
     subtitleRu: 'U-образный разворот',
-    position: [endBoundX - h67 / 2 - 1, 0, 0],
-    size: [h67, cavH * 0.9, wallGap + 1.2],
+    position: [endBoundX - hEnd / 2 - 1, 0, 0],
+    size: [hEnd, cavH * 0.9, wallGap + 1.2],
   };
 
-  const crossIrises: Iris3DItem[] = CROSS_IRIS_DEFS.map(({ idx, name, label }) => {
-    const hVis = Math.max(1.0, Math.min(15.5, visualLength(name, params, base, exag)));
-    const cx = centersX[idx] ?? 0;
-    return {
-      id: name,
-      paramName: name,
-      titleRu: `Перекрёстное окно связи ${label}`,
-      subtitleRu: 'Формирует нули передачи (TZ)',
-      position: [cx, 0, 0],
-      size: [hVis, cavH * 0.9, wallGap + 0.6],
-    };
-  });
+  const crossIrises: Iris3DItem[] = (topo.cross_couplings ?? [])
+    .filter((pair) => pair.length === 2 && pair[0] >= 1 && pair[0] < half)
+    .map(([a, b]) => {
+      const name = `iris_h${a}${b}`;
+      const idx = a - 1;
+      const hVis = Math.max(1.0, Math.min(maxAperture, visualLength(name, params, base, exag)));
+      const cx = centersX[idx] ?? 0;
+      return {
+        id: name,
+        paramName: name,
+        titleRu: `Перекрёстное окно связи ${a}–${b}`,
+        subtitleRu: 'Формирует нули передачи (TZ)',
+        position: [cx, 0, 0],
+        size: [hVis, cavH * 0.9, wallGap + 0.6],
+      };
+    });
 
+  const portW = Math.max(6, cavW * 0.75);
   const ports: [Port3DItem, Port3DItem] = [
     {
       id: 'port_1',
       label: 'Порт 1',
       position: [xStart - 5.5, 0, zRow0],
-      size: [10, cavH, 12],
+      size: [10, cavH, portW],
       colorHex: 0x38bdf8,
     },
     {
       id: 'port_2',
       label: 'Порт 2',
       position: [xStart - 5.5, 0, zRow1],
-      size: [10, cavH, 12],
+      size: [10, cavH, portW],
       colorHex: 0xa855f7,
     },
   ];
@@ -219,5 +252,7 @@ export function computeFilterLayout3D(params: ParamValues, base: ParamValues, ex
     crossIrises,
     ports,
     totalLength: totalL,
+    halfCavities: half,
+    nCavities: n,
   };
 }

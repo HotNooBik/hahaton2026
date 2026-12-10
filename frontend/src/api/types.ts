@@ -72,9 +72,72 @@ export interface ModelEntry {
   [key: string]: unknown;
 }
 
+export interface FilterTopology {
+  kind: 'symmetric_u' | string;
+  n_cavities: number;
+  half_cavities: number;
+  cross_couplings: [number, number][];
+  waveguide_w_mm: number;
+  waveguide_h_mm: number;
+}
+
+export interface FilterSpec {
+  filter_id: string;
+  name: string;
+  description: string;
+  is_builtin: boolean;
+  created_at: string;
+  topology: FilterTopology;
+  target_freq_ghz: number;
+  bandwidth_mhz: number;
+  passband_min_ghz: number;
+  passband_max_ghz: number;
+  f_min_ghz: number;
+  f_max_ghz: number;
+  n_frequencies: number;
+  n_parameters: number;
+  max_deviation_mm: number;
+  engineering_notes: string;
+}
+
+export interface FilterSummary extends FilterSpec {
+  models_count: number;
+  best_model_id: string | null;
+  best_model_name: string | null;
+  best_r2: number | null;
+  has_dataset: boolean;
+}
+
+export interface FiltersListResponse {
+  default_filter_id: string;
+  filters: FilterSummary[];
+}
+
+export interface CreateFilterRequest {
+  name: string;
+  description?: string;
+  filter_type?: 'symmetric_u';
+  n_cavities: number;
+  cross_couplings: [number, number][];
+  target_freq_ghz: number;
+  bandwidth_mhz: number;
+  base_values_mm?: Record<string, number>;
+}
+
+export interface CreateFilterResponse {
+  status: string;
+  filter: FilterSummary;
+}
+
+export interface DeleteFilterResponse {
+  status: string;
+  deleted_filter_id: string;
+}
+
 export interface ModelsResponse {
+  filter_id?: string;
   version: string;
-  best_model_id: string;
+  best_model_id: string | null;
   favorite_model_id?: string | null;
   models: ModelEntry[];
 }
@@ -90,6 +153,9 @@ export interface FavoriteModelResponse extends ModelsResponse {
 }
 
 export interface AppConfig {
+  filter_id?: string;
+  filter?: FilterSpec;
+  topology?: FilterTopology;
   n_parameters: number;
   parameter_names: ParamName[];
   parameters: ParameterMeta[];
@@ -97,13 +163,14 @@ export interface AppConfig {
   f_min_hz: number;
   f_max_hz: number;
   f0_ghz: number;
+  bandwidth_mhz?: number;
   n_frequencies: number;
   f_ghz: number[];
-  allow_test_eval: boolean;
-  default_model_id: string;
+  default_model_id: string | null;
   favorite_model_id?: string | null;
   models_version: string;
   models: ModelEntry[];
+  model?: { id: string; name: string; arch: string } | null;
 }
 
 export interface TransmissionZero {
@@ -132,6 +199,7 @@ export interface WarmupResponse {
 }
 
 export interface PredictRequest {
+  filter_id?: string | null;
   model_id: string | null;
   params: ParamValues;
   check_bounds?: boolean;
@@ -184,11 +252,89 @@ export interface PhysicsChecks {
   max_sigma_max_pred?: number;
 }
 
+export interface FoldSummary {
+  fold_id: string;
+  name: string;
+  description: string;
+  is_builtin: boolean;
+  created_at: string;
+  source_info: string;
+  n_samples: number;
+  n_frequencies: number;
+  f_min_ghz: number;
+  f_max_ghz: number;
+  evaluated_model_ids: string[];
+}
+
+export interface EvalJobModelResult {
+  val_r2: number | null;
+  val_magnitude_mae: number;
+  verdict: Verdict;
+}
+
+export interface EvalJobStatus {
+  job_id: string;
+  filter_id: string;
+  fold_id: string;
+  status: 'running' | 'done' | 'error';
+  model_ids: string[];
+  total_models: number;
+  completed_models: number;
+  current_model_id: string | null;
+  current_sample: number;
+  total_samples: number;
+  results: Record<string, EvalJobModelResult>;
+  errors: Record<string, string>;
+  started_at: string;
+  finished_at: string | null;
+}
+
+export interface FoldsListResponse {
+  filter_id: string;
+  default_fold_id: string | null;
+  folds: FoldSummary[];
+  active_jobs: EvalJobStatus[];
+}
+
+export interface CreateFoldResponse {
+  status: string;
+  fold: FoldSummary;
+}
+
+export interface CreateFoldFromPathRequest {
+  name: string;
+  description?: string;
+  path: string;
+  check_bounds?: boolean;
+}
+
+export interface EvaluateFoldRequest {
+  model_ids?: string[] | null;
+  all_models?: boolean;
+}
+
+export interface EvaluateFoldResponse {
+  status: string;
+  job: EvalJobStatus;
+}
+
+export interface DeleteFoldResponse {
+  status: string;
+  deleted_fold_id: string;
+}
+
 export interface TrainingSummary {
-  best_model_id: string;
+  filter_id?: string;
+  filter?: FilterSpec;
+  has_dataset?: boolean;
+  folds?: FoldSummary[];
+  active_fold_id?: string | null;
+  active_fold?: FoldSummary | null;
+  active_jobs?: EvalJobStatus[];
+  best_model_id: string | null;
   favorite_model_id?: string | null;
-  selected_model_id: string;
-  selected_model: ModelEntry;
+  selected_model_id: string | null;
+  selected_model: ModelEntry | null;
   model_card_md: string | null;
   models_version: string;
   models: ModelEntry[];
@@ -196,10 +342,9 @@ export interface TrainingSummary {
   histories: Record<string, HistoryRow[]>;
   error_histograms?: Record<string, { sse: Histogram; mae_mag: Histogram }>;
   physics_checks: PhysicsChecks;
-  verdict: Verdict;
+  verdict: Verdict | null;
 }
 
-export type EvalSplit = 'val' | 'internal_test';
 export type EvalCategory = 'all' | 'best' | 'worst' | 'high_target_db_diff' | 'tz_mismatch';
 export type EvalSampleSortBy =
   | 'sample_id'
@@ -232,8 +377,9 @@ export interface EvalSampleItem {
 }
 
 export interface EvalSamplesQuery {
+  filterId?: string | null;
   modelId: string | null;
-  split: EvalSplit;
+  foldId: string;
   category: EvalCategory;
   limit: number;
   offset?: number;
@@ -252,8 +398,10 @@ export interface EvalSamplesQuery {
 }
 
 export interface EvalSamplesResponse {
-  model_id: string;
-  split: EvalSplit;
+  model_id: string | null;
+  fold_id: string;
+  split?: string;
+  evaluated?: boolean;
   category: EvalCategory;
   total_in_split: number;
   total_filtered?: number;
@@ -262,7 +410,7 @@ export interface EvalSamplesResponse {
   returned: number;
   has_more?: boolean;
   items: EvalSampleItem[];
-  histograms: { sse: Histogram; mae_mag: Histogram };
+  histograms: { sse?: Histogram; mae_mag?: Histogram };
 }
 
 export interface SParamCurves {
@@ -277,7 +425,8 @@ export interface SParamCurves {
 
 export interface EvalSampleDetail {
   model_id: string;
-  split: EvalSplit;
+  fold_id: string;
+  split?: string;
   sample_id: number;
   dataset_idx: number;
   filename: string;

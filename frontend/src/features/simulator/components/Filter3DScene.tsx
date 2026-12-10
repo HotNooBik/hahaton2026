@@ -27,18 +27,19 @@ interface CameraRigProps {
   resetNonce: number;
   projectionMode: ProjectionMode;
   isFullscreen: boolean;
+  camScale: number;
 }
 
-function CameraRig({ preset, resetNonce, projectionMode, isFullscreen }: CameraRigProps) {
+function CameraRig({ preset, resetNonce, projectionMode, isFullscreen, camScale }: CameraRigProps) {
   const getThree = useThree((s) => s.get);
   const size = useThree((s) => s.size);
   const controlsRef = useRef<ComponentRef<typeof OrbitControls> | null>(null);
 
   useEffect(() => {
     const { camera, invalidate } = getThree();
-    const pos = CAMERA_POSITIONS[preset];
-    camera.position.set(pos[0], pos[1], pos[2]);
-    camera.zoom = projectionMode === 'orthographic' ? 5.2 : 1;
+    const basePos = CAMERA_POSITIONS[preset];
+    camera.position.set(basePos[0] * camScale, basePos[1] * camScale, basePos[2] * camScale);
+    camera.zoom = projectionMode === 'orthographic' ? 5.2 / camScale : 1;
     camera.lookAt(0, 0, 0);
     camera.updateProjectionMatrix();
     if (controlsRef.current) {
@@ -46,7 +47,7 @@ function CameraRig({ preset, resetNonce, projectionMode, isFullscreen }: CameraR
       controlsRef.current.update();
     }
     invalidate();
-  }, [getThree, preset, resetNonce, projectionMode]);
+  }, [getThree, preset, resetNonce, projectionMode, camScale]);
 
   // Сдвиг оптического центра в полноэкранном режиме влево (~37% ширины от левого края),
   // чтобы 3D-модель находилась чуть правее, но не перекрывалась окнами справа
@@ -80,26 +81,24 @@ function CameraRig({ preset, resetNonce, projectionMode, isFullscreen }: CameraR
       enableDamping
       dampingFactor={0.08}
       {...(isOrtho
-        ? { minZoom: 1.5, maxZoom: 25 }
-        : { minDistance: 55, maxDistance: 260 })}
+        ? { minZoom: 1.0 / camScale, maxZoom: 25 / camScale }
+        : { minDistance: 40 * camScale, maxDistance: 280 * camScale })}
     />
   );
 }
 
 interface FilterMeshGroupProps {
+  layout: ReturnType<typeof computeFilterLayout3D>;
   onHoveringChange: (hovering: boolean) => void;
   onElementClick?: (paramName: string) => void;
 }
 
-function FilterMeshGroup({ onHoveringChange, onElementClick }: FilterMeshGroupProps) {
+function FilterMeshGroup({ layout, onHoveringChange, onElementClick }: FilterMeshGroupProps) {
   const params = useSimulatorStore((s) => s.params);
   const base = useSimulatorStore((s) => s.base);
-  const exag = useSimulatorStore((s) => s.exag);
   const activeParam = useSimulatorStore((s) => s.activeParam);
   const hoveredElement = useSimulatorStore((s) => s.hoveredElement);
   const setHoveredElement = useSimulatorStore((s) => s.setHoveredElement);
-
-  const layout = useMemo(() => computeFilterLayout3D(params, base, exag), [params, base, exag]);
 
   const handleOver = (e: ThreeEvent<PointerEvent>, info: HoveredElementInfo) => {
     e.stopPropagation();
@@ -140,7 +139,7 @@ function FilterMeshGroup({ onHoveringChange, onElementClick }: FilterMeshGroupPr
 
   return (
     <group>
-      {/* Резонаторы (12 полостей) */}
+      {/* Резонаторы */}
       {layout.cavities.map((cav) => {
         const isHighlighted = activeParam === cav.paramName || hoveredElement?.id === cav.id;
         const color = resolveColor(cav.paramName, cav.id);
@@ -148,7 +147,10 @@ function FilterMeshGroup({ onHoveringChange, onElementClick }: FilterMeshGroupPr
           id: cav.id,
           paramName: cav.paramName,
           titleRu: cav.titleRu,
-          subtitleRu: cav.row === 0 ? 'Верхнее плечо (1–6)' : 'Нижнее плечо (12–7)',
+          subtitleRu:
+            cav.row === 0
+              ? `Верхнее плечо (1–${layout.halfCavities})`
+              : `Нижнее плечо (${layout.nCavities}–${layout.halfCavities + 1})`,
         };
         return (
           <group key={cav.id}>
@@ -246,12 +248,30 @@ export default function Filter3DScene({
   onElementClick,
 }: Filter3DSceneProps) {
   const projectionMode = useSimulatorStore((s) => s.projectionMode);
+  const params = useSimulatorStore((s) => s.params);
+  const base = useSimulatorStore((s) => s.base);
+  const exag = useSimulatorStore((s) => s.exag);
+  const topology = useSimulatorStore((s) => s.topology);
+
+  const layout = useMemo(
+    () => computeFilterLayout3D(params, base, exag, topology),
+    [params, base, exag, topology],
+  );
+  const camScale = useMemo(
+    () => Math.max(0.55, Math.min(2.2, layout.totalLength / 94)),
+    [layout.totalLength],
+  );
+  const gridSize = Math.max(180, Math.ceil(layout.totalLength * 2.2));
+  const scaledCameraPos: Vec3 = useMemo(() => {
+    const p = CAMERA_POSITIONS[preset];
+    return [p[0] * camScale, p[1] * camScale, p[2] * camScale];
+  }, [preset, camScale]);
 
   return (
     <Canvas
       frameloop="demand"
       dpr={[1, 2]}
-      camera={{ position: CAMERA_POSITIONS.iso, fov: 40, near: 0.1, far: 600 }}
+      camera={{ position: scaledCameraPos, fov: 40, near: 0.1, far: 1200 }}
       onPointerMissed={() => {
         onHoveringChange(false);
         useSimulatorStore.getState().setHoveredElement(null);
@@ -261,31 +281,36 @@ export default function Filter3DScene({
         <OrthographicCamera
           key="ortho"
           makeDefault
-          position={CAMERA_POSITIONS[preset]}
-          zoom={5.2}
-          near={-500}
-          far={1000}
+          position={scaledCameraPos}
+          zoom={5.2 / camScale}
+          near={-600}
+          far={1200}
         />
       ) : (
         <PerspectiveCamera
           key="persp"
           makeDefault
-          position={CAMERA_POSITIONS[preset]}
+          position={scaledCameraPos}
           fov={40}
           near={0.1}
-          far={600}
+          far={1200}
         />
       )}
       <ambientLight intensity={0.78} />
-      <directionalLight position={[45, 70, 50]} intensity={1.0} />
-      <directionalLight position={[-40, -30, -45]} intensity={0.32} />
-      <gridHelper args={[180, 18, 0x1e293b, 0x111a2e]} position={[0, -6.5, 0]} raycast={NO_RAYCAST} />
-      <FilterMeshGroup onHoveringChange={onHoveringChange} onElementClick={onElementClick} />
+      <directionalLight position={[45 * camScale, 70 * camScale, 50 * camScale]} intensity={1.0} />
+      <directionalLight position={[-40 * camScale, -30 * camScale, -45 * camScale]} intensity={0.32} />
+      <gridHelper args={[gridSize, 18, 0x1e293b, 0x111a2e]} position={[0, -6.5, 0]} raycast={NO_RAYCAST} />
+      <FilterMeshGroup
+        layout={layout}
+        onHoveringChange={onHoveringChange}
+        onElementClick={onElementClick}
+      />
       <CameraRig
         preset={preset}
         resetNonce={resetNonce}
         projectionMode={projectionMode}
         isFullscreen={isFullscreen}
+        camScale={camScale}
       />
     </Canvas>
   );

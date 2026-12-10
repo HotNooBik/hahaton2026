@@ -32,13 +32,6 @@ interface FullscreenAllParamsWindowProps {
 
 type GroupFilter = 'all' | ParameterGroup;
 
-const GROUP_TABS: { key: GroupFilter; label: string }[] = [
-  { key: 'all', label: 'Все (17)' },
-  { key: 'cavities', label: 'Полости (6)' },
-  { key: 'main_irises', label: 'Осн. диафрагмы (7)' },
-  { key: 'cross_irises', label: 'Перекр. диафрагмы (4)' },
-];
-
 const GROUPS_ORDER: readonly ParameterGroup[] = ['cavities', 'main_irises', 'cross_irises'];
 
 interface AllParamItemProps {
@@ -162,6 +155,18 @@ export const FullscreenAllParamsWindow = memo(function FullscreenAllParamsWindow
     return map;
   }, [paramMetas]);
 
+  const groupTabs = useMemo<{ key: GroupFilter; label: string }[]>(() => {
+    const tabs: { key: GroupFilter; label: string }[] = [
+      { key: 'all', label: `Все (${paramMetas.length})` },
+      { key: 'cavities', label: `Полости (${grouped.cavities.length})` },
+      { key: 'main_irises', label: `Осн. диафрагмы (${grouped.main_irises.length})` },
+    ];
+    if (grouped.cross_irises.length > 0) {
+      tabs.push({ key: 'cross_irises', label: `Перекр. диафрагмы (${grouped.cross_irises.length})` });
+    }
+    return tabs;
+  }, [paramMetas.length, grouped]);
+
   const modifiedCount = useMemo(() => {
     let count = 0;
     for (const meta of paramMetas) {
@@ -177,7 +182,7 @@ export const FullscreenAllParamsWindow = memo(function FullscreenAllParamsWindow
   return (
     <DesktopWindow
       id={win.id}
-      title={`Все параметры фильтра (${paramMetas.length || 17})`}
+      title={`Все параметры фильтра (${paramMetas.length})`}
       icon="📋"
       x={win.x}
       y={win.y}
@@ -201,7 +206,7 @@ export const FullscreenAllParamsWindow = memo(function FullscreenAllParamsWindow
       <div className="fs-all-params-body" onPointerDown={onFocus}>
         <div className="fs-all-params-toolbar">
           <div className="row-wrap" style={{ gap: 6 }}>
-            {GROUP_TABS.map((tab) => (
+            {groupTabs.map((tab) => (
               <button
                 key={tab.key}
                 type="button"
@@ -215,7 +220,7 @@ export const FullscreenAllParamsWindow = memo(function FullscreenAllParamsWindow
 
           <div className="row-wrap" style={{ gap: 6 }}>
             <span className="badge mono" style={{ fontSize: 11 }}>
-              Изменено: {modifiedCount}/{paramMetas.length || 17}
+              Изменено: {modifiedCount}/{paramMetas.length}
             </span>
             <button
               type="button"
