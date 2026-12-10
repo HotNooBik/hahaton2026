@@ -1,0 +1,41 @@
+{
+  "model_id": "server_neurocm_tz_v3",
+  "display_name": "Dispersive Uneven-Q Neuro-CM TZ v3 (Inner 5-Fold)",
+  "author": "server_team",
+  "model_type": "hybrid",
+  "architecture": "5x DispersiveNeuroCMv3 (M0+wM1, hop2, sym6_Q, drop=0.04) + OOF S11 Merge + OOF S21 TailCal",
+  "description": "Строго без утечек: внутренний 5-фолдовый ансамбль внутри fold_0.train (4000) с очищенной физикой (88 выходов: M0+wM1, 10 связей hop-2, 6 пар Q_k), усиленной регуляризацией (dropout=0.04, wd=3e-3), фокус-маской TZ ±1 МГц в дБ-лоссе + согласованной OOF-калибровкой S11/S22 и хвостов S21.",
+  "fold": "fold_0",
+  "seed": 42,
+  "train_time_sec": 863.796,
+  "n_params": 3512903,
+  "created_at": "2026-12-10T12:31:48+00:00",
+  "hardware": {
+    "hostname": "sandbox",
+    "os": "Linux-7.3.7-arch1-1-x86_64-with-glibc2.44",
+    "cpu_model": "Intel(R) Core(TM) i7-14700KF",
+    "cpu_cores": 28,
+    "ram_gb": 31.12,
+    "python_version": "3.14.10",
+    "numpy_version": "2.5.5",
+    "torch_version": "2.15.0+cu132",
+    "cuda_version": "13.2",
+    "gpu_name": "NVIDIA GeForce RTX 5060 Ti",
+    "gpu_vram_gb": 15.53
+  },
+  "extra": {
+    "oof_4000_r2": 0.9992406580936574,
+    "oof_4000_tz_f1": 0.9908064877793558,
+    "blind_val_r2": 0.9992900207869532,
+    "blind_val_mag_mae": 0.0014272171209539098,
+    "blind_val_tz_f1": 0.9866666666666667,
+    "blind_val_sb_phase_p95_deg": 0.32905730141993667,
+    "blind_val_select_score": 0.627341720596005,
+    "s11_cal_enabled": false,
+    "tail_cal_selected": {
+      "amplitude": "db_ridge_mlp",
+      "phase": "ridge",
+      "phase_alpha": 120.0
+    }
+  }
+}

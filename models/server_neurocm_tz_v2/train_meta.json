@@ -1,0 +1,36 @@
+{
+  "model_id": "server_neurocm_tz_v2",
+  "display_name": "Dispersive Uneven-Q Neuro-CM TZ v2 (3-Seed + TailCal)",
+  "author": "server_team",
+  "model_type": "hybrid",
+  "architecture": "3x DispersiveNeuroCM (M0+wM1, sym6_Q, complex128 eig) + Compact S11/S22 POD + OOF S21 TailCal",
+  "description": "Дисперсионная физическая матрица связи M(w)=M0+w*M1 с по-резонаторными добротностями (6 симм. пар Q), L1-разреженными паразитными связями и дисперсионными портами; curriculum-обучение с log-dB штрафом на скатах/нулях передачи, безразрывным фазором ГВЗ в полосе, ансамблем 3 сидов, лёгким POD-остатком только для S11/S22 и OOF-калибровкой дальних хвостов S21.",
+  "fold": "fold_0",
+  "seed": 42,
+  "train_time_sec": 1340.652,
+  "n_params": 3754266,
+  "created_at": "2026-12-10T11:12:17+00:00",
+  "hardware": {
+    "hostname": "sandbox",
+    "os": "Linux-7.3.7-arch1-1-x86_64-with-glibc2.44",
+    "cpu_model": "Intel(R) Core(TM) i7-14700KF",
+    "cpu_cores": 28,
+    "ram_gb": 31.12,
+    "python_version": "3.14.10",
+    "numpy_version": "2.5.5",
+    "torch_version": "2.15.0+cu132",
+    "cuda_version": "13.2",
+    "gpu_name": "NVIDIA GeForce RTX 5060 Ti",
+    "gpu_vram_gb": 15.53
+  },
+  "extra": {
+    "final_val_r2": 0.9992392098737528,
+    "final_val_mag_mae": 0.0014725076915253902,
+    "final_tz_f1": 0.9893238434163701,
+    "final_tz_shift_p95_mhz": 0.20500200000128643,
+    "final_pb_gd_mae_ns": 0.8961785816964264,
+    "val_select_score": 0.6630532570608727,
+    "use_s11_res": false,
+    "use_tail_cal": true
+  }
+}
