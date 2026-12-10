@@ -1,4 +1,4 @@
-import type { HardwareInfo, InferenceBenchmark, ModelEntry } from '@/api/types';
+import type { FilterSpec, HardwareInfo, InferenceBenchmark, ModelEntry } from '@/api/types';
 
 export function formatDeltaUm(deltaMm: number, decimals = 1): string {
   const dUm = deltaMm * 1000.0;
@@ -22,9 +22,12 @@ export function deltaCssClass(deltaMm: number): 'delta-zero' | 'delta-pos' | 'de
   return dUm > 0 ? 'delta-pos' : 'delta-neg';
 }
 
-export function verdictBadgeClass(status: string | undefined): 'badge-go' | 'badge-debug' | 'badge-nogo' {
+export function verdictBadgeClass(
+  status: string | undefined,
+): 'badge-go' | 'badge-debug' | 'badge-nogo' | 'badge-predicted' {
   if (status === 'GO') return 'badge-go';
-  if (status === 'DEBUG') return 'badge-debug';
+  if (status === 'PREDICTED') return 'badge-predicted';
+  if (status === 'DEBUG' || status === 'PENDING') return 'badge-debug';
   return 'badge-nogo';
 }
 
@@ -40,6 +43,11 @@ export function formatHardwareLabel(hw: HardwareInfo | undefined): string {
   if (!hw) return 'CPU';
   if (hw.gpu_name && hw.gpu_name !== 'CPU only') return hw.gpu_name;
   return hw.cpu_model || 'CPU';
+}
+
+export function formatFilterHeaderSubtitle(filterSpec: FilterSpec | undefined | null): string {
+  if (!filterSpec) return 'Загрузка конфигурации фильтра…';
+  return `${filterSpec.f_min_ghz.toFixed(3)}–${filterSpec.f_max_ghz.toFixed(3)} ГГц (${filterSpec.n_frequencies} т., f₀ = ${filterSpec.target_freq_ghz.toFixed(2)} ГГц) · ${filterSpec.n_parameters} геом. параметров`;
 }
 
 export function formatModelOptionLabel(model: ModelEntry): string {

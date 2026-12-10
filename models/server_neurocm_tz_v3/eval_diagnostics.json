@@ -1,6 +1,7 @@
 {
   "model_id": "server_neurocm_tz_v3",
   "split": "fold_0_val",
+  "has_ground_truth": true,
   "n_samples": 1000,
   "val_r2": 0.9992900208345958,
   "val_magnitude_mae": 0.0014272170563069853,
@@ -55,6 +56,15 @@
       "batch1_ms": 5.6807,
       "batch1000_ms": 1428.94,
       "speedup_vs_5min_em_batch1": 52810.2
+    },
+    "8aa496e197a7_cpu": {
+      "device": "cpu",
+      "hostname": "8aa496e197a7",
+      "gpu_name": "CPU only",
+      "cpu_model": "Intel(R) Core(TM) i7-14700KF",
+      "batch1_ms": 5.9725,
+      "batch1000_ms": 1478.921,
+      "speedup_vs_5min_em_batch1": 50230.6
     }
   },
   "histograms": {

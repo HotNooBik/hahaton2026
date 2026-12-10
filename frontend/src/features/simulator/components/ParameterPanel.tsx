@@ -4,6 +4,7 @@ import type { ParameterGroup, ParameterMeta } from '@/api/types';
 import { deltaCssClass, formatDeltaUm } from '@/domain/formatting';
 import { useSimulatorStore } from '@/store/simulatorStore';
 
+import { ExportParamsButton } from './ExportParamsButton';
 import { ParameterNumberInput } from './ParameterNumberInput';
 
 interface ParameterPanelProps {
@@ -240,6 +241,7 @@ export const ParameterPanel = memo(function ParameterPanel({
           >
             <DiceIcon />
           </button>
+          <ExportParamsButton align="left" />
         </div>
 
         <div className="param-group-pills">

@@ -15,19 +15,23 @@ import {
   useTrainingSummary,
 } from '@/api/queries';
 import { api, DEFAULT_FILTER_ID } from '@/api/endpoints';
-import type { FoldSummary, Histogram } from '@/api/types';
+import type { ErrorHistogramSet, FoldSummary } from '@/api/types';
 import { AppHeader } from '@/components/layout/AppHeader';
 import { ModelSelectorModal } from '@/components/models/ModelSelectorModal';
 import { Badge } from '@/components/ui/Badge';
-import { formatHardwareLabel, pickFirstBenchmark, verdictBadgeClass } from '@/domain/formatting';
+import {
+  formatFilterHeaderSubtitle,
+  formatHardwareLabel,
+  pickFirstBenchmark,
+  verdictBadgeClass,
+} from '@/domain/formatting';
 import { useLoadingToast } from '@/hooks/useLoadingToast';
 import { useToastStore } from '@/store/toastStore';
 
 import { CreateFoldModal, type PostCreateEvalMode } from './components/CreateFoldModal';
-import { ErrorHistogramChart } from './components/ErrorHistogramChart';
+import { ModelAnalyticsModal } from './components/ModelAnalyticsModal';
 import { ModelCardModal } from './components/ModelCardModal';
 import { SampleExplorer } from './components/SampleExplorer';
-import { TrainingCurvesChart } from './components/TrainingCurvesChart';
 import './results.css';
 
 export default function ResultsPage() {
@@ -37,12 +41,12 @@ export default function ResultsPage() {
 
   const [selectedModelId, setSelectedModelId] = useState<string | null>(null);
   const [selectedFoldId, setSelectedFoldId] = useState<string | null>(null);
-  const [histograms, setHistograms] = useState<{ sse: Histogram; mae_mag: Histogram } | null>(null);
+  const [histograms, setHistograms] = useState<ErrorHistogramSet | null>(null);
   const [isSelectorOpen, setIsSelectorOpen] = useState(false);
   const [isCardOpen, setIsCardOpen] = useState(false);
+  const [isAnalyticsOpen, setIsAnalyticsOpen] = useState(false);
   const [isCreateFoldOpen, setIsCreateFoldOpen] = useState(false);
-  const [confirmDeleteFoldId, setConfirmDeleteFoldId] = useState<string | null>(null);
-  const [showAnalytics, setShowAnalytics] = useState(false);
+  const [isExportingModel, setIsExportingModel] = useState(false);
   const [activeJobState, setActiveJobState] = useState<{ jobId: string; foldId: string } | null>(null);
 
   const configQuery = useAppConfig(filterId);
@@ -98,15 +102,15 @@ export default function ResultsPage() {
 
     const toast = useToastStore.getState();
     if (job.status === 'error') {
-      const firstErr = Object.values(job.errors)[0] ?? 'Не удалось оценить модели.';
-      toast.notify('error', `Ошибка оценки на фолде «${job.fold_id}»`, firstErr, 4500);
+      const firstErr = Object.values(job.errors)[0] ?? 'Не удалось выполнить расчёт.';
+      toast.notify('error', `Ошибка расчёта на фолде «${job.fold_id}»`, firstErr, 4500);
     } else {
       const okCount = Object.keys(job.results).length;
       const errCount = Object.keys(job.errors).length;
       toast.notify(
         errCount > 0 ? 'info' : 'success',
-        `Оценка на фолде «${job.fold_id}» завершена`,
-        errCount > 0 ? `Успешно: ${okCount}, ошибок: ${errCount}` : `Оценено моделей: ${okCount}`,
+        `Расчёт на фолде «${job.fold_id}» завершён`,
+        errCount > 0 ? `Успешно: ${okCount}, ошибок: ${errCount}` : `Обработано моделей: ${okCount}`,
         3500,
       );
     }
@@ -156,6 +160,33 @@ export default function ResultsPage() {
     });
   };
 
+  const handleExportModel = async () => {
+    if (!activeModelId || isExportingModel) return;
+    setIsExportingModel(true);
+    const toast = useToastStore.getState();
+    toast.upsertLoading('results-export-model', 'Упаковка модели по требованиям кейса…', activeModelId, 120);
+    try {
+      const { blob, filename } = await api.exportModelBundle(filterId, activeModelId);
+      const downloadName = filename ?? `${filterId}_${activeModelId}_case01_model.zip`;
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = downloadName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      useToastStore.getState().notify('success', 'Пакет модели выгружен', downloadName, 2800);
+    } catch (err) {
+      useToastStore
+        .getState()
+        .notify('error', 'Ошибка выгрузки модели', err instanceof Error ? err.message : undefined);
+    } finally {
+      useToastStore.getState().clearLoading('results-export-model');
+      setIsExportingModel(false);
+    }
+  };
+
   const handleToggleFavorite = (nextFavId: string | null) => {
     favoriteMutation.mutate(nextFavId, {
       onSuccess: (res) => {
@@ -191,7 +222,7 @@ export default function ResultsPage() {
             .getState()
             .notify(
               'info',
-              `Запущена оценка на фолде «${targetFoldId}»`,
+              `Запущен расчёт на фолде «${targetFoldId}»`,
               evalMode === 'all' ? `Моделей: ${res.job.total_models}` : `Модель: ${res.job.model_ids[0] ?? ''}`,
               2400,
             );
@@ -199,7 +230,7 @@ export default function ResultsPage() {
         onError: (err) =>
           useToastStore
             .getState()
-            .notify('error', 'Не удалось запустить оценку', err instanceof Error ? err.message : undefined),
+            .notify('error', 'Не удалось запустить расчёт', err instanceof Error ? err.message : undefined),
       },
     );
   };
@@ -207,7 +238,6 @@ export default function ResultsPage() {
   const handleDeleteFold = (fold: FoldSummary) => {
     deleteFoldMutation.mutate(fold.fold_id, {
       onSuccess: () => {
-        setConfirmDeleteFoldId(null);
         if (selectedFoldId === fold.fold_id) {
           setSelectedFoldId(null);
         }
@@ -242,6 +272,7 @@ export default function ResultsPage() {
   const verdict = summary?.verdict ?? sel?.verdict ?? { status: 'PENDING', reason: '' };
   const bench = pickFirstBenchmark(sel);
 
+  const hasGroundTruth = activeFold?.has_ground_truth !== false;
   const isModelEvaluatedOnFold = Boolean(
     activeFold &&
       activeModelId &&
@@ -293,19 +324,21 @@ export default function ResultsPage() {
         )
       : 0;
 
-  return (
-    <div className="app-shell">
-      <div className="container">
-        <AppHeader
-          filterId={filterId}
-          title={`Результаты и лидерборд — ${filterSpec?.name ?? filterId}`}
-          subtitle="Сравнение суррогатных моделей, управление фолдами и диагностика предсказаний"
-        />
+  const headerTitle = filterSpec?.name
+    ? `Суррогатная модель для ${filterSpec.name}`
+    : `Суррогатная модель для ${filterId}`;
+  const headerSubtitle = formatFilterHeaderSubtitle(filterSpec);
 
-        {errorMsg ? <div className="alert-error">{errorMsg}</div> : null}
+  return (
+    <div className="page-with-header">
+      <AppHeader filterId={filterId} title={headerTitle} subtitle={headerSubtitle} />
+
+      <div className="app-shell">
+        <div className="container">
+          {errorMsg ? <div className="alert-error">{errorMsg}</div> : null}
 
         {!summaryQuery.isLoading && !configQuery.isLoading && models.length === 0 ? (
-          <section className="card stack" style={{ padding: 20, gap: 10 }}>
+          <section className="card stack selected-model-card" style={{ padding: 20, gap: 10 }}>
             <h2 style={{ margin: 0, fontSize: 17 }}>Суррогатные модели для этого фильтра пока отсутствуют</h2>
             <p className="muted" style={{ margin: 0, fontSize: 13.5, lineHeight: 1.5 }}>
               Для проекта <span className="mono">{filterId}</span> пока не найдено обученных моделей. Поместите пакет
@@ -367,16 +400,14 @@ export default function ResultsPage() {
                         </svg>
                       </button>
                     ) : null}
-                    <h2 title={sel ? `${sel.model_id} · ${sel.architecture}` : undefined}>
+                    <h2 title={sel ? `${sel.display_name} (${sel.model_id} · ${sel.architecture})` : undefined}>
                       {sel ? sel.display_name : '—'}
                     </h2>
                     <Badge className={verdictBadgeClass(verdict.status)} title={verdict.reason || undefined}>
                       {verdict.status}
                     </Badge>
                     {sel ? <Badge>{sel.model_type}</Badge> : null}
-                    <span className="muted" style={{ fontSize: 12 }}>
-                      {sel?.author ?? '—'}
-                    </span>
+                    <span className="selected-model-author">{sel?.author ?? '—'}</span>
                   </div>
                 </div>
 
@@ -392,11 +423,34 @@ export default function ResultsPage() {
                   <button
                     type="button"
                     className="btn btn-sm"
+                    onClick={() => setIsAnalyticsOpen(true)}
+                    title="Кривые обучения и распределение ошибок"
+                  >
+                    📈 Графики
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
                     disabled={!hasModelCard}
                     title={!hasModelCard ? 'MODEL_CARD.md отсутствует для этой модели' : undefined}
                     onClick={() => setIsCardOpen(true)}
                   >
                     📄 Карточка
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={!activeModelId || isExportingModel}
+                    title="Выгрузить пакет модели (код, веса, сплиты, скрипт запуска, отчёт и SHA-256)"
+                    onClick={() => void handleExportModel()}
+                  >
+                    {isExportingModel ? (
+                      <>
+                        <span className="spinner" /> Экспорт…
+                      </>
+                    ) : (
+                      '💾 Экспорт модели'
+                    )}
                   </button>
                   <button
                     type="button"
@@ -411,26 +465,43 @@ export default function ResultsPage() {
               </div>
 
               <div className="selected-model-metrics">
-                <div className="selected-metric-cell">
-                  <span className="selected-metric-label">
-                    R² ({activeFold ? activeFold.name : 'val'})
-                  </span>
-                  <span className="selected-metric-value mono">
-                    {sel?.val_r2 !== null && sel?.val_r2 !== undefined ? sel.val_r2.toFixed(6) : '—'}
-                  </span>
-                </div>
-                <div className="selected-metric-cell">
-                  <span className="selected-metric-label">Mag MAE</span>
-                  <span className="selected-metric-value mono">
-                    {sel?.val_magnitude_mae !== null && sel?.val_magnitude_mae !== undefined
-                      ? sel.val_magnitude_mae.toFixed(5)
-                      : '—'}
-                  </span>
-                </div>
-                <div className="selected-metric-cell">
-                  <span className="selected-metric-label">Δполосы / ΔTZ</span>
-                  <span className="selected-metric-value mono">{edgeTzStr}</span>
-                </div>
+                {hasGroundTruth ? (
+                  <>
+                    <div className="selected-metric-cell">
+                      <span className="selected-metric-label">
+                        R² ({activeFold ? activeFold.name : 'val'})
+                      </span>
+                      <span className="selected-metric-value mono">
+                        {sel?.val_r2 !== null && sel?.val_r2 !== undefined ? sel.val_r2.toFixed(6) : '—'}
+                      </span>
+                    </div>
+                    <div className="selected-metric-cell">
+                      <span className="selected-metric-label">Mag MAE</span>
+                      <span className="selected-metric-value mono">
+                        {sel?.val_magnitude_mae !== null && sel?.val_magnitude_mae !== undefined
+                          ? sel.val_magnitude_mae.toFixed(5)
+                          : '—'}
+                      </span>
+                    </div>
+                    <div className="selected-metric-cell">
+                      <span className="selected-metric-label">Δполосы / ΔTZ</span>
+                      <span className="selected-metric-value mono">{edgeTzStr}</span>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="selected-metric-cell">
+                      <span className="selected-metric-label">Режим фолда</span>
+                      <span className="selected-metric-value">Прогноз (без эталона S)</span>
+                    </div>
+                    <div className="selected-metric-cell">
+                      <span className="selected-metric-label">Выборка</span>
+                      <span className="selected-metric-value mono">
+                        {activeFold ? `${activeFold.name} · ${activeFold.n_samples}` : '—'}
+                      </span>
+                    </div>
+                  </>
+                )}
                 <div className="selected-metric-cell">
                   <span className="selected-metric-label">Обуч. · Инф. b=1</span>
                   <span className="selected-metric-value mono">
@@ -450,160 +521,15 @@ export default function ResultsPage() {
               </div>
             </section>
 
-            {/* Панель управления фолдами (выборками) */}
-            <section className="card fold-bar-card" aria-label="Управление фолдами и оценкой">
-              <div className="fold-bar-top">
-                <div className="fold-pills-wrap">
-                  <span className="muted" style={{ fontSize: 12, marginRight: 4 }}>
-                    Фолды:
-                  </span>
-                  {folds.length === 0 ? (
-                    <span className="muted" style={{ fontSize: 12.5 }}>
-                      Нет загруженных выборок
-                    </span>
-                  ) : (
-                    folds.map((f) => {
-                      const isActive = activeFold?.fold_id === f.fold_id;
-                      const isConfirmDel = confirmDeleteFoldId === f.fold_id;
-                      return (
-                        <div key={f.fold_id} className="fold-pill-item">
-                          <button
-                            type="button"
-                            className={`pill${isActive ? ' active' : ''}`}
-                            title={f.description || f.source_info}
-                            onClick={() => {
-                              setSelectedFoldId(f.fold_id);
-                              setConfirmDeleteFoldId(null);
-                            }}
-                          >
-                            {f.name} ({f.n_samples})
-                          </button>
-                          {!f.is_builtin ? (
-                            isConfirmDel ? (
-                              <>
-                                <button
-                                  type="button"
-                                  className="fold-delete-mini"
-                                  style={{ color: '#fca5a5', borderColor: 'rgba(248,113,113,0.65)' }}
-                                  disabled={deleteFoldMutation.isPending}
-                                  onClick={() => handleDeleteFold(f)}
-                                >
-                                  Удалить
-                                </button>
-                                <button
-                                  type="button"
-                                  className="fold-delete-mini"
-                                  onClick={() => setConfirmDeleteFoldId(null)}
-                                >
-                                  Отмена
-                                </button>
-                              </>
-                            ) : (
-                              <button
-                                type="button"
-                                className="fold-delete-mini"
-                                title="Удалить фолд"
-                                aria-label={`Удалить фолд ${f.name}`}
-                                onClick={() => setConfirmDeleteFoldId(f.fold_id)}
-                              >
-                                ✕
-                              </button>
-                            )
-                          ) : null}
-                        </div>
-                      );
-                    })
-                  )}
-                </div>
-
-                <div className="row-wrap" style={{ gap: 6 }}>
-                  {activeFold ? (
-                    <>
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        disabled={isEvaluating || !activeModelId}
-                        onClick={() => triggerFoldEvaluation(activeFold.fold_id, 'selected')}
-                        title="Запустить инференс и пересчитать диагностику для выбранной модели"
-                      >
-                        ▶ Оценить модель
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        disabled={isEvaluating || models.length === 0}
-                        onClick={() => triggerFoldEvaluation(activeFold.fold_id, 'all')}
-                        title="Запустить оценку для всех моделей этого фильтра"
-                      >
-                        ▶▶ Оценить все ({models.length})
-                      </button>
-                    </>
-                  ) : null}
-                  <button
-                    type="button"
-                    className="btn btn-primary btn-sm"
-                    onClick={() => setIsCreateFoldOpen(true)}
-                  >
-                    + Создать фолд
-                  </button>
-                </div>
-              </div>
-
-              {runningJob ? (
-                <div className="fold-eval-progress" role="status" aria-live="polite">
-                  <div className="row-wrap" style={{ justifyContent: 'space-between', fontSize: 12 }}>
-                    <span>
-                      <span className="spinner" style={{ marginRight: 6 }} />
-                      Оценка <strong className="mono">{runningJob.current_model_id ?? '—'}</strong> · пример{' '}
-                      <span className="mono">
-                        {runningJob.current_sample}/{runningJob.total_samples}
-                      </span>{' '}
-                      · модель{' '}
-                      <span className="mono">
-                        {Math.min(runningJob.completed_models + 1, runningJob.total_models)}/
-                        {runningJob.total_models}
-                      </span>
-                    </span>
-                    <span className="mono">{jobPct}%</span>
-                  </div>
-                  <div className="fold-progress-track">
-                    <div className="fold-progress-fill" style={{ width: `${jobPct}%` }} />
-                  </div>
-                </div>
-              ) : null}
-            </section>
-
-            <section className="card results-analytics-collapsible">
-              <button
-                type="button"
-                className="results-analytics-toggle"
-                aria-expanded={showAnalytics}
-                onClick={() => setShowAnalytics((v) => !v)}
-              >
-                <span className="results-analytics-arrow" aria-hidden="true">
-                  {showAnalytics ? '▾' : '▸'}
-                </span>
-                <span>Кривые обучения и распределение ошибок</span>
-                <span className="muted" style={{ fontSize: 11.5, fontWeight: 400, marginLeft: 'auto' }}>
-                  {showAnalytics ? 'свернуть' : 'показать графики'}
-                </span>
-              </button>
-
-              {showAnalytics ? (
-                <div className="grid-2" style={{ marginTop: 10 }}>
-                  <TrainingCurvesChart histories={summary?.histories ?? {}} selectedModelId={activeModelId} />
-                  <ErrorHistogramChart
-                    errorHistograms={summary?.error_histograms ?? {}}
-                    fallbackHistograms={histograms}
-                    selectedModelId={activeModelId}
-                  />
-                </div>
-              ) : null}
-            </section>
-
             <SampleExplorer
               filterId={filterId}
+              folds={folds}
               activeFold={activeFold}
+              onSelectFold={(fid) => setSelectedFoldId(fid)}
+              onDeleteFold={handleDeleteFold}
+              isDeletingFold={deleteFoldMutation.isPending}
+              runningJob={runningJob}
+              jobPct={jobPct}
               selectedModelId={activeModelId}
               modelsCount={models.length}
               isModelEvaluatedOnFold={isModelEvaluatedOnFold}
@@ -621,6 +547,7 @@ export default function ResultsPage() {
             />
           </>
         )}
+        </div>
       </div>
 
       <ModelSelectorModal
@@ -631,6 +558,17 @@ export default function ResultsPage() {
         onToggleFavorite={handleToggleFavorite}
         isUpdatingFavorite={favoriteMutation.isPending}
         onClose={() => setIsSelectorOpen(false)}
+      />
+
+      <ModelAnalyticsModal
+        isOpen={isAnalyticsOpen}
+        modelName={sel?.display_name ?? activeModelId ?? '—'}
+        foldName={activeFold?.name ?? null}
+        histories={summary?.histories ?? {}}
+        errorHistograms={summary?.error_histograms ?? {}}
+        fallbackHistograms={histograms}
+        selectedModelId={activeModelId}
+        onClose={() => setIsAnalyticsOpen(false)}
       />
 
       <ModelCardModal

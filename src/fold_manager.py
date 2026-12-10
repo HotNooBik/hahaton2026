@@ -1,8 +1,9 @@
-"""Управление фолдами (выборками для оценки) и фоновой оценкой суррогатных моделей."""
+"""Управление фолдами (с эталонами S и только с геометрией, как closed_test) и фоновой оценкой моделей."""
 
 from __future__ import annotations
 
 from collections import OrderedDict
+import csv
 from datetime import datetime, timezone
 import json
 from pathlib import Path, PurePosixPath
@@ -17,7 +18,7 @@ import zipfile
 import numpy as np
 
 from ml.reference import case01_reference as ref
-from src.evaluate_model import compute_eval_diagnostics
+from src.evaluate_model import compute_eval_diagnostics, compute_prediction_only_diagnostics
 from src.project_registry import FilterProject, _slugify
 
 BUILTIN_VAL_FOLD_ID = "val"
@@ -27,6 +28,20 @@ _MAX_PREDS_CACHE = 8
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def _validate_x_bounds(
+    X: np.ndarray,
+    parameter_names: tuple[str, ...],
+    base_values_mm: list[float],
+    max_deviation_mm: float,
+) -> None:
+    base_arr = np.asarray(base_values_mm, dtype=np.float64)
+    outside = np.abs(X - base_arr[None, :]) > float(max_deviation_mm) + 1e-9
+    if np.any(outside):
+        bad_cols = outside.any(axis=0)
+        bad_names = ", ".join(n for n, bad in zip(parameter_names, bad_cols) if bad)
+        raise ValueError(f"Размеры вне допуска ±{max_deviation_mm:g} мм относительно базовых: {bad_names}")
 
 
 def _read_geometry_for_params(
@@ -63,13 +78,7 @@ def _read_geometry_for_params(
         raise ValueError(f"{path.name}: обнаружены NaN/Inf в геометрических параметрах.")
 
     if check_bounds:
-        base_arr = np.asarray(base_values_mm, dtype=np.float64)
-        outside = np.abs(vec - base_arr) > float(max_deviation_mm) + 1e-9
-        if np.any(outside):
-            bad_names = ", ".join(n for n, bad in zip(parameter_names, outside) if bad)
-            raise ValueError(
-                f"{path.name}: размеры вне допуска ±{max_deviation_mm:g} мм относительно базовых: {bad_names}"
-            )
+        _validate_x_bounds(vec[None, :], parameter_names, base_values_mm, max_deviation_mm)
     return vec
 
 
@@ -120,36 +129,152 @@ def _load_samples_from_s2p_paths(
 def _load_samples_from_npz(
     npz_path: Path,
     project: FilterProject,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[str]]:
-    expected_p = len(project.parameter_names)
+    *,
+    check_bounds: bool = False,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray | None, list[str]]:
+    """Загружает `.npz` как с эталонными S (`X`, `f_hz`, `S`), так и без эталонов (`inputs.npz`: `X_mm`, `f_hz`, `sample_id`)."""
+    expected_names = project.parameter_names
+    expected_p = len(expected_names)
     with np.load(npz_path, allow_pickle=False) as ds:
-        for req_key in ("X", "f_hz", "S"):
-            if req_key not in ds:
-                raise ValueError(f"В архиве `.npz` отсутствует обязательный массив '{req_key}'.")
-        X = np.asarray(ds["X"], dtype=np.float64)
-        f_hz = np.asarray(ds["f_hz"], dtype=np.float64)
-        S = np.asarray(ds["S"], dtype=np.complex128)
-        raw_names = ds["filenames"] if "filenames" in ds else None
+        x_key = "X" if "X" in ds else ("X_mm" if "X_mm" in ds else None)
+        if x_key is None:
+            raise ValueError("В файле `.npz` отсутствует массив геометрии 'X' или 'X_mm'.")
+        X_raw = np.asarray(ds[x_key], dtype=np.float64)
+        if X_raw.ndim == 1:
+            X_raw = X_raw.reshape(1, -1)
+
+        if "parameter_names" in ds:
+            src_names = [str(v).strip() for v in ds["parameter_names"]]
+            missing = [n for n in expected_names if n not in src_names]
+            if missing:
+                raise ValueError("В `.npz` отсутствуют параметры: " + ", ".join(missing))
+            col_indices = [src_names.index(n) for n in expected_names]
+            X = X_raw[:, col_indices]
+        else:
+            if X_raw.ndim != 2 or X_raw.shape[1] != expected_p:
+                raise ValueError(f"Ожидалась матрица {x_key} формы (N, {expected_p}), получено {X_raw.shape}.")
+            X = X_raw
+
+        f_hz = np.asarray(ds["f_hz"], dtype=np.float64) if "f_hz" in ds else project.f_hz.copy()
+        S: np.ndarray | None = np.asarray(ds["S"], dtype=np.complex128) if "S" in ds else None
+        raw_names = (
+            ds["filenames"]
+            if "filenames" in ds
+            else (ds["sample_id"] if "sample_id" in ds else None)
+        )
 
     if X.ndim != 2 or X.shape[0] == 0 or X.shape[1] != expected_p:
-        raise ValueError(f"Ожидалась матрица X формы (N, {expected_p}), получено {X.shape}.")
+        raise ValueError(f"Ожидалась матрица геометрии формы (N, {expected_p}), получено {X.shape}.")
     if f_hz.ndim != 1 or f_hz.size == 0:
         raise ValueError(f"Ожидался 1D массив f_hz, получено {f_hz.shape}.")
-    if S.shape != (X.shape[0], f_hz.shape[0], 2, 2):
-        raise ValueError(f"Ожидался тензор S формы ({X.shape[0]}, {f_hz.shape[0]}, 2, 2), получено {S.shape}.")
-    if not (np.isfinite(X).all() and np.isfinite(f_hz).all() and np.isfinite(S).all()):
+    if not (np.isfinite(X).all() and np.isfinite(f_hz).all()):
         raise ValueError("В массивах .npz обнаружены NaN или Inf.")
+    if S is not None:
+        if S.shape != (X.shape[0], f_hz.shape[0], 2, 2):
+            raise ValueError(f"Ожидался тензор S формы ({X.shape[0]}, {f_hz.shape[0]}, 2, 2), получено {S.shape}.")
+        if not np.isfinite(S).all():
+            raise ValueError("В массиве S обнаружены NaN или Inf.")
     if project.is_builtin:
         f_hz = ref.validate_frequency_grid(f_hz, project.f_hz, atol_hz=1.0)
+    if check_bounds:
+        _validate_x_bounds(X, project.parameter_names, project.base_values_mm, project.max_deviation_mm)
 
     if raw_names is not None and len(raw_names) == X.shape[0]:
         filenames = [str(v) for v in raw_names]
     else:
-        filenames = [f"sample_{i:04d}.s2p" for i in range(X.shape[0])]
+        filenames = [f"sample_{i:04d}" for i in range(X.shape[0])]
     return X, f_hz, S, filenames
 
 
-def _is_safe_member(name: str) -> bool:
+def _read_frequency_csv(path: Path) -> np.ndarray:
+    vals: list[float] = []
+    with path.open("r", encoding="utf-8-sig", newline="") as f:
+        reader = csv.reader(f)
+        for row in reader:
+            if not row:
+                continue
+            cell = row[0].strip()
+            if not cell:
+                continue
+            try:
+                vals.append(float(cell))
+            except ValueError:
+                if not vals:
+                    continue
+                raise ValueError(f"{path.name}: некорректное значение частоты '{cell}'.")
+    if not vals:
+        raise ValueError(f"{path.name}: не найдено числовых частот.")
+    arr = np.asarray(vals, dtype=np.float64)
+    if not np.isfinite(arr).all():
+        raise ValueError(f"{path.name}: обнаружены NaN/Inf в частотах.")
+    return arr
+
+
+def _looks_like_geometry_csv(path: Path, expected_names: tuple[str, ...]) -> bool:
+    try:
+        with path.open("r", encoding="utf-8-sig", newline="") as f:
+            reader = csv.reader(f)
+            header = next(reader, None)
+    except OSError:
+        return False
+    if not header:
+        return False
+    cols = {c.strip() for c in header}
+    return all(name in cols for name in expected_names)
+
+
+def _load_samples_from_csv(
+    geometry_csv_path: Path,
+    freq_csv_path: Path | None,
+    project: FilterProject,
+    *,
+    check_bounds: bool = False,
+) -> tuple[np.ndarray, np.ndarray, None, list[str]]:
+    expected_names = project.parameter_names
+    rows_x: list[list[float]] = []
+    filenames: list[str] = []
+
+    with geometry_csv_path.open("r", encoding="utf-8-sig", newline="") as f:
+        reader = csv.DictReader(f)
+        if not reader.fieldnames:
+            raise ValueError(f"{geometry_csv_path.name}: пустой CSV-файл.")
+        clean_fields = [c.strip() for c in reader.fieldnames]
+        missing = [n for n in expected_names if n not in clean_fields]
+        if missing:
+            raise ValueError(
+                f"{geometry_csv_path.name}: отсутствуют столбцы параметров: {', '.join(missing)}"
+            )
+        id_col = next((c for c in ("sample_id", "filename", "id") if c in clean_fields), None)
+
+        for idx, raw_row in enumerate(reader):
+            row = {k.strip(): (v.strip() if isinstance(v, str) else "") for k, v in raw_row.items() if k is not None}
+            if not any(row.values()):
+                continue
+            try:
+                vec = [float(row[name]) for name in expected_names]
+            except (KeyError, ValueError) as exc:
+                raise ValueError(f"{geometry_csv_path.name}, строка {idx + 2}: некорректное число ({exc}).") from exc
+            rows_x.append(vec)
+            sid = row.get(id_col, "") if id_col else ""
+            filenames.append(sid or f"sample_{idx:04d}")
+
+    if not rows_x:
+        raise ValueError(f"{geometry_csv_path.name}: не найдено ни одной строки с параметрами.")
+
+    X = np.asarray(rows_x, dtype=np.float64)
+    if not np.isfinite(X).all():
+        raise ValueError(f"{geometry_csv_path.name}: обнаружены NaN/Inf в параметрах.")
+
+    f_hz = _read_frequency_csv(freq_csv_path) if freq_csv_path is not None else project.f_hz.copy()
+    if project.is_builtin:
+        f_hz = ref.validate_frequency_grid(f_hz, project.f_hz, atol_hz=1.0)
+    if check_bounds:
+        _validate_x_bounds(X, project.parameter_names, project.base_values_mm, project.max_deviation_mm)
+
+    return X, f_hz, None, filenames
+
+
+def _is_safe_archive_entry(name: str) -> bool:
     clean = name.replace("\\", "/").strip()
     if not clean or clean.startswith("/") or clean.startswith("__MACOSX") or "/__MACOSX/" in clean:
         return False
@@ -157,12 +282,12 @@ def _is_safe_member(name: str) -> bool:
     if not parts or any(part in ("..", "") for part in parts):
         return False
     base = parts[-1]
-    if base.startswith(".") or not base.lower().endswith(".s2p"):
+    if base.startswith("."):
         return False
-    return True
+    return base.lower().endswith((".s2p", ".npz", ".csv"))
 
 
-def _extract_s2p_from_archive(archive_path: Path, dest_dir: Path) -> list[tuple[str, Path]]:
+def _extract_supported_from_archive(archive_path: Path, dest_dir: Path) -> list[tuple[str, Path]]:
     out: list[tuple[str, Path]] = []
     lower_name = archive_path.name.lower()
     idx = 0
@@ -170,9 +295,10 @@ def _extract_s2p_from_archive(archive_path: Path, dest_dir: Path) -> list[tuple[
     if lower_name.endswith(".zip"):
         with zipfile.ZipFile(archive_path, "r") as zf:
             for info in zf.infolist():
-                if info.is_dir() or not _is_safe_member(info.filename):
+                if info.is_dir() or not _is_safe_archive_entry(info.filename):
                     continue
-                target = dest_dir / f"arc_{idx:05d}.s2p"
+                suffix = Path(info.filename).suffix.lower()
+                target = dest_dir / f"arc_{idx:05d}{suffix}"
                 idx += 1
                 target.write_bytes(zf.read(info))
                 out.append((info.filename, target))
@@ -182,18 +308,76 @@ def _extract_s2p_from_archive(archive_path: Path, dest_dir: Path) -> list[tuple[
         mode = "r:gz" if lower_name.endswith((".tar.gz", ".tgz")) else "r:"
         with tarfile.open(archive_path, mode) as tf:
             for member in tf.getmembers():
-                if not member.isfile() or not _is_safe_member(member.name):
+                if not member.isfile() or not _is_safe_archive_entry(member.name):
                     continue
                 extracted = tf.extractfile(member)
                 if extracted is None:
                     continue
-                target = dest_dir / f"arc_{idx:05d}.s2p"
+                suffix = Path(member.name).suffix.lower()
+                target = dest_dir / f"arc_{idx:05d}{suffix}"
                 idx += 1
                 target.write_bytes(extracted.read())
                 out.append((member.name, target))
         return out
 
     raise ValueError(f"Неподдерживаемый формат архива: {archive_path.name}")
+
+
+def _resolve_collected_files(
+    collected: list[tuple[str, Path]],
+    project: FilterProject,
+    *,
+    check_bounds: bool,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray | None, list[str], str]:
+    s2p_items = [(n, p) for n, p in collected if p.suffix.lower() == ".s2p"]
+    npz_items = [(n, p) for n, p in collected if p.suffix.lower() == ".npz"]
+    csv_items = [(n, p) for n, p in collected if p.suffix.lower() == ".csv"]
+
+    if s2p_items:
+        X, f_hz, S, filenames = _load_samples_from_s2p_paths(s2p_items, project, check_bounds=check_bounds)
+        return X, f_hz, S, filenames, f"{len(s2p_items)} .s2p"
+
+    if npz_items:
+        # Предпочитаем inputs.npz или dataset.npz, если в архиве несколько .npz
+        chosen_name, chosen_path = npz_items[0]
+        for n, p in npz_items:
+            base = Path(n).name.lower()
+            if base in ("inputs.npz", "dataset.npz", "val_dataset.npz"):
+                chosen_name, chosen_path = n, p
+                break
+        X, f_hz, S, filenames = _load_samples_from_npz(chosen_path, project, check_bounds=check_bounds)
+        return X, f_hz, S, filenames, Path(chosen_name).name
+
+    if csv_items:
+        geom_entry = next(
+            ((n, p) for n, p in csv_items if _looks_like_geometry_csv(p, project.parameter_names)),
+            None,
+        )
+        if geom_entry is None:
+            raise ValueError(
+                "Среди CSV-файлов не найдена таблица геометрии со всеми столбцами параметров фильтра "
+                f"({', '.join(project.parameter_names[:4])}, ...)."
+            )
+        freq_entry = next(
+            (
+                (n, p)
+                for n, p in csv_items
+                if p != geom_entry[1] and "freq" in Path(n).name.lower()
+            ),
+            None,
+        )
+        X, f_hz, S, filenames = _load_samples_from_csv(
+            geom_entry[1],
+            freq_entry[1] if freq_entry else None,
+            project,
+            check_bounds=check_bounds,
+        )
+        return X, f_hz, S, filenames, Path(geom_entry[0]).name
+
+    raise ValueError(
+        "Не найдено подходящих файлов. Ожидаются `.s2p`, `.npz` (`dataset.npz` / `inputs.npz`), "
+        "`.csv` (`geometry.csv` + опционально `frequency_hz.csv`) или архив `.zip` / `.tar.gz`."
+    )
 
 
 def _write_json_atomic(path: Path, data: object) -> None:
@@ -203,7 +387,7 @@ def _write_json_atomic(path: Path, data: object) -> None:
 
 
 class FoldManager:
-    """Управляет фолдами (контрольными выборками) и фоновой оценкой моделей на них."""
+    """Управляет фолдами (с эталонными S или только с геометрией) и фоновой оценкой моделей на них."""
 
     def __init__(
         self,
@@ -262,6 +446,7 @@ class FoldManager:
                     "name": str(raw.get("name", fid)),
                     "description": str(raw.get("description", "")),
                     "is_builtin": False,
+                    "has_ground_truth": bool(raw.get("has_ground_truth", True)),
                     "created_at": str(raw.get("created_at", "")),
                     "source_info": str(raw.get("source_info", "")),
                     "n_samples": int(raw.get("n_samples", 0)),
@@ -285,6 +470,7 @@ class FoldManager:
             "name": "fold_0 val",
             "description": "Базовая валидационная выборка (fold_0)",
             "is_builtin": True,
+            "has_ground_truth": True,
             "created_at": project.created_at,
             "source_info": "artifacts/dataset.npz (fold_0 val)",
             "n_samples": len(project.val_data["filenames"]),
@@ -318,13 +504,14 @@ class FoldManager:
         source_info: str,
         X: np.ndarray,
         f_hz: np.ndarray,
-        S: np.ndarray,
+        S: np.ndarray | None,
         filenames: list[str],
     ) -> dict:
         clean_name = name.strip()
         if not clean_name:
             raise ValueError("Укажите название фолда.")
 
+        has_gt = S is not None
         with self._lock:
             folds_root = self._folds_root(project.filter_id)
             folds_root.mkdir(parents=True, exist_ok=True)
@@ -340,19 +527,22 @@ class FoldManager:
             fdir = folds_root / candidate
             fdir.mkdir(parents=True, exist_ok=True)
             npz_tmp = fdir / "dataset.tmp.npz"
-            np.savez(
-                npz_tmp,
-                X=X.astype(np.float64, copy=False),
-                f_hz=f_hz.astype(np.float64, copy=False),
-                S=S.astype(np.complex128, copy=False),
-                filenames=np.asarray(filenames, dtype=str),
-            )
+            save_kwargs: dict[str, np.ndarray] = {
+                "X": X.astype(np.float64, copy=False),
+                "f_hz": f_hz.astype(np.float64, copy=False),
+                "filenames": np.asarray(filenames, dtype=str),
+                "has_ground_truth": np.asarray(has_gt, dtype=bool),
+            }
+            if S is not None:
+                save_kwargs["S"] = S.astype(np.complex128, copy=False)
+            np.savez(npz_tmp, **save_kwargs)
             npz_tmp.replace(fdir / "dataset.npz")
 
             manifest = {
                 "fold_id": candidate,
                 "name": clean_name,
                 "description": description.strip(),
+                "has_ground_truth": has_gt,
                 "created_at": _now_iso(),
                 "source_info": source_info,
                 "n_samples": int(len(filenames)),
@@ -378,44 +568,31 @@ class FoldManager:
 
         with tempfile.TemporaryDirectory(prefix="fold_upload_") as td:
             tmp_dir = Path(td)
-            npz_paths: list[Path] = []
-            s2p_items: list[tuple[str, Path]] = []
+            collected: list[tuple[str, Path]] = []
 
             for idx, (orig_name, content) in enumerate(uploaded_files):
                 clean_name = orig_name.replace("\\", "/").lstrip("/")
                 lower = clean_name.lower()
-                if lower.endswith(".npz"):
-                    out_path = tmp_dir / f"up_{idx}.npz"
-                    out_path.write_bytes(content)
-                    npz_paths.append(out_path)
-                elif lower.endswith((".zip", ".tar", ".tar.gz", ".tgz")):
+                if lower.endswith((".zip", ".tar", ".tar.gz", ".tgz")):
                     suffix = ".tar.gz" if lower.endswith(".tar.gz") else Path(clean_name).suffix.lower()
                     arc_path = tmp_dir / f"up_{idx}{suffix}"
                     arc_path.write_bytes(content)
-                    s2p_items.extend(_extract_s2p_from_archive(arc_path, tmp_dir))
-                elif lower.endswith(".s2p"):
-                    out_path = tmp_dir / f"up_{idx}.s2p"
+                    collected.extend(_extract_supported_from_archive(arc_path, tmp_dir))
+                elif lower.endswith((".s2p", ".npz", ".csv")):
+                    suffix = Path(clean_name).suffix.lower()
+                    out_path = tmp_dir / f"up_{idx}{suffix}"
                     out_path.write_bytes(content)
-                    s2p_items.append((clean_name, out_path))
+                    collected.append((clean_name, out_path))
 
-            if npz_paths:
-                if len(npz_paths) > 1 or s2p_items:
-                    raise ValueError("Загрузите либо один файл `.npz`, либо набор `.s2p` / архив `.zip` / `.tar.gz`.")
-                X, f_hz, S, filenames = _load_samples_from_npz(npz_paths[0], project)
-                src = f"загрузка ({uploaded_files[0][0]})"
-            elif s2p_items:
-                X, f_hz, S, filenames = _load_samples_from_s2p_paths(
-                    s2p_items, project, check_bounds=check_bounds
-                )
-                src = f"загрузка ({len(s2p_items)} .s2p)"
-            else:
-                raise ValueError("Не найдено подходящих файлов (ожидаются `.s2p`, `.zip`, `.tar.gz` или `.npz`).")
+            X, f_hz, S, filenames, detail_src = _resolve_collected_files(
+                collected, project, check_bounds=check_bounds
+            )
 
         return self._save_new_fold(
             project,
             name=name,
             description=description,
-            source_info=src,
+            source_info=f"загрузка ({detail_src})",
             X=X,
             f_hz=f_hz,
             S=S,
@@ -449,28 +626,40 @@ class FoldManager:
         target = self._resolve_allowed_server_path(server_path)
         lower = target.name.lower()
 
-        if target.is_file() and lower.endswith(".npz"):
-            X, f_hz, S, filenames = _load_samples_from_npz(target, project)
-        elif target.is_file() and lower.endswith((".zip", ".tar", ".tar.gz", ".tgz")):
+        if target.is_file() and lower.endswith((".zip", ".tar", ".tar.gz", ".tgz")):
             with tempfile.TemporaryDirectory(prefix="fold_srv_") as td:
-                s2p_items = _extract_s2p_from_archive(target, Path(td))
-                X, f_hz, S, filenames = _load_samples_from_s2p_paths(
-                    s2p_items, project, check_bounds=check_bounds
+                collected = _extract_supported_from_archive(target, Path(td))
+                X, f_hz, S, filenames, _ = _resolve_collected_files(
+                    collected, project, check_bounds=check_bounds
                 )
+        elif target.is_file() and lower.endswith(".npz"):
+            X, f_hz, S, filenames = _load_samples_from_npz(target, project, check_bounds=check_bounds)
         elif target.is_file() and lower.endswith(".s2p"):
             X, f_hz, S, filenames = _load_samples_from_s2p_paths(
                 [(target.name, target)], project, check_bounds=check_bounds
             )
+        elif target.is_file() and lower.endswith(".csv"):
+            freq_sibling = target.parent / "frequency_hz.csv"
+            X, f_hz, S, filenames = _load_samples_from_csv(
+                target,
+                freq_sibling if freq_sibling.is_file() else None,
+                project,
+                check_bounds=check_bounds,
+            )
         elif target.is_dir():
-            files = sorted(p for p in target.rglob("*") if p.is_file() and p.suffix.lower() == ".s2p")
-            if not files:
-                raise ValueError(f"В папке '{server_path}' не найдено ни одного `.s2p` файла.")
-            items = [(str(p.relative_to(target)), p) for p in files]
-            X, f_hz, S, filenames = _load_samples_from_s2p_paths(
-                items, project, check_bounds=check_bounds
+            collected = [
+                (str(p.relative_to(target)), p)
+                for p in sorted(target.rglob("*"))
+                if p.is_file() and p.suffix.lower() in {".s2p", ".npz", ".csv"}
+            ]
+            X, f_hz, S, filenames, _ = _resolve_collected_files(
+                collected, project, check_bounds=check_bounds
             )
         else:
-            raise ValueError("Путь должен указывать на папку с `.s2p`, одиночный `.s2p`, `.zip`/`.tar*` или `.npz`.")
+            raise ValueError(
+                "Путь должен указывать на папку с `.s2p`/`geometry.csv`/`inputs.npz`, "
+                "архив `.zip`/`.tar.gz` или файл `.s2p`/`.npz`/`.csv`."
+            )
 
         try:
             display_src = str(target.relative_to(self.project_root))
@@ -512,7 +701,9 @@ class FoldManager:
 
     def get_fold_dataset(self, project: FilterProject, fold_id: str) -> dict | None:
         if fold_id == BUILTIN_VAL_FOLD_ID:
-            return project.val_data
+            if project.val_data is None:
+                return None
+            return {**project.val_data, "has_ground_truth": True}
 
         ds_path = self._fold_dir(project.filter_id, fold_id) / "dataset.npz"
         if not ds_path.is_file():
@@ -527,12 +718,14 @@ class FoldManager:
 
         with np.load(ds_path, allow_pickle=False) as ds:
             f_hz = ds["f_hz"].astype(np.float64)
+            has_gt = "S" in ds
             data = {
                 "f_hz": f_hz,
                 "f_ghz": (f_hz / 1e9).tolist(),
                 "X": ds["X"].astype(np.float64),
-                "S_true": ds["S"],
+                "S_true": ds["S"] if has_gt else None,
                 "filenames": [str(x) for x in ds["filenames"]],
+                "has_ground_truth": has_gt,
             }
 
         with self._lock:
@@ -653,7 +846,8 @@ class FoldManager:
             try:
                 f_hz = np.asarray(ds["f_hz"], dtype=np.float64)
                 X_val = np.asarray(ds["X"], dtype=np.float64)
-                S_val = np.asarray(ds["S_true"], dtype=np.complex128)
+                S_val_raw = ds.get("S_true")
+                has_gt = bool(ds.get("has_ground_truth", S_val_raw is not None)) and S_val_raw is not None
                 filenames = list(ds["filenames"])
                 target_f0_hz = project.target_freq_ghz * 1e9
                 passband_window = (project.passband_min_ghz * 1e9, project.passband_max_ghz * 1e9)
@@ -679,20 +873,34 @@ class FoldManager:
                             if isinstance(existing_diag, dict)
                             else {}
                         )
-                        diag, s_pred = compute_eval_diagnostics(
-                            model,
-                            X_val,
-                            S_val,
-                            f_hz,
-                            filenames,
-                            split_label=fold_id if fold_id != BUILTIN_VAL_FOLD_ID else "fold_0_val",
-                            bench_runs=10,
-                            target_f0_hz=target_f0_hz,
-                            passband_window_hz=passband_window,
-                            check_bounds=False,
-                            existing_benchmarks=existing_bench,
-                            progress_cb=_on_progress,
-                        )
+                        if has_gt:
+                            diag, s_pred = compute_eval_diagnostics(
+                                model,
+                                X_val,
+                                np.asarray(S_val_raw, dtype=np.complex128),
+                                f_hz,
+                                filenames,
+                                split_label=fold_id if fold_id != BUILTIN_VAL_FOLD_ID else "fold_0_val",
+                                bench_runs=10,
+                                target_f0_hz=target_f0_hz,
+                                passband_window_hz=passband_window,
+                                check_bounds=False,
+                                existing_benchmarks=existing_bench,
+                                progress_cb=_on_progress,
+                            )
+                        else:
+                            diag, s_pred = compute_prediction_only_diagnostics(
+                                model,
+                                X_val,
+                                f_hz,
+                                filenames,
+                                split_label=fold_id,
+                                bench_runs=10,
+                                target_f0_hz=target_f0_hz,
+                                check_bounds=False,
+                                existing_benchmarks=existing_bench,
+                                progress_cb=_on_progress,
+                            )
 
                         if fold_id == BUILTIN_VAL_FOLD_ID:
                             entry = project.registry.get_entry(mid)
@@ -710,7 +918,11 @@ class FoldManager:
                             eval_dir = self._evals_dir(project.filter_id, fold_id) / mid
                             eval_dir.mkdir(parents=True, exist_ok=True)
                             npz_tmp = eval_dir / "predictions.tmp.npz"
-                            np.savez(npz_tmp, S_pred=s_pred)
+                            np.savez(
+                                npz_tmp,
+                                S_pred=s_pred,
+                                sample_id=np.asarray(filenames, dtype=str),
+                            )
                             npz_tmp.replace(eval_dir / "predictions.npz")
                             _write_json_atomic(eval_dir / "eval_diagnostics.json", diag)
 

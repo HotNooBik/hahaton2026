@@ -43,6 +43,28 @@ export async function requestJson<T>(url: string, { method = 'GET', body, signal
   return (await resp.json()) as T;
 }
 
+/** Выполняет запрос и возвращает бинарный Blob вместе с именем файла из Content-Disposition. */
+export async function requestBlob(
+  url: string,
+  { method = 'POST', body, signal }: RequestOptions = {},
+): Promise<{ blob: Blob; filename: string | null }> {
+  const isFormData = typeof FormData !== 'undefined' && body instanceof FormData;
+  const resp = await fetch(url, {
+    method,
+    signal,
+    headers: body === undefined || isFormData ? undefined : { 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : isFormData ? (body as FormData) : JSON.stringify(body),
+  });
+  if (!resp.ok) {
+    throw new ApiError(resp.status, await extractErrorMessage(resp));
+  }
+  const cd = resp.headers.get('Content-Disposition') ?? '';
+  const match = cd.match(/filename="?([^";]+)"?/i);
+  const filename = match?.[1]?.trim() || null;
+  const blob = await resp.blob();
+  return { blob, filename };
+}
+
 /** Собирает query-string, пропуская пустые значения. */
 export function buildQuery(params: Record<string, string | number | null | undefined>): string {
   const qs = new URLSearchParams();

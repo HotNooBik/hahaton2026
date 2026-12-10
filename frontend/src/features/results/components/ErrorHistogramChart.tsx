@@ -1,17 +1,38 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import uPlot from 'uplot';
 
-import type { Histogram } from '@/api/types';
+import type { ErrorHistogramKey, ErrorHistogramSet, Histogram } from '@/api/types';
 import { UPlotChart } from '@/components/charts/UPlotChart';
 import { baseAxisStyle, createNumericXScale } from '@/components/charts/uplotTheme';
 
 interface ErrorHistogramChartProps {
-  errorHistograms: Record<string, { sse: Histogram; mae_mag: Histogram }>;
-  fallbackHistograms: { sse: Histogram; mae_mag: Histogram } | null;
+  errorHistograms: Record<string, ErrorHistogramSet>;
+  fallbackHistograms: ErrorHistogramSet | null;
   selectedModelId: string | null;
+  chartHeight?: number;
+  isExpanded?: boolean;
+  onToggleExpand?: () => void;
+  showAllModels?: boolean;
 }
 
-type HistMode = 'sse' | 'mae_mag';
+interface HistMetricSpec {
+  key: ErrorHistogramKey;
+  label: string;
+  axisLabel: string;
+  color: string;
+  axisDecimals: number;
+  valueDecimals: number;
+}
+
+const HIST_METRICS: readonly HistMetricSpec[] = [
+  { key: 'sse', label: 'SSE (комплексная ошибка)', axisLabel: 'SSE', color: '#3b82f6', axisDecimals: 1, valueDecimals: 2 },
+  { key: 'mae_mag', label: 'MAE |S| (ошибка модуля)', axisLabel: 'MAE |S|', color: '#14b8a6', axisDecimals: 4, valueDecimals: 5 },
+  { key: 'tz_mismatch_mhz', label: 'Δf TZ — сдвиг нулей (МГц)', axisLabel: 'Δf TZ (МГц)', color: '#f59e0b', axisDecimals: 2, valueDecimals: 3 },
+  { key: 'tz_depth_diff_db', label: 'Δглубины TZ (дБ)', axisLabel: 'Δглубины TZ (дБ)', color: '#a855f7', axisDecimals: 1, valueDecimals: 2 },
+  { key: 'target_freq_db_diff', label: 'Δ|S₂₁| на f₀ (дБ)', axisLabel: 'Δ|S₂₁(f₀)| (дБ)', color: '#38bdf8', axisDecimals: 2, valueDecimals: 3 },
+  { key: 'passband_max_db_diff', label: 'Макс. Δ|S₂₁| в полосе (дБ)', axisLabel: 'Δ|S₂₁| в полосе (дБ)', color: '#f43f5e', axisDecimals: 2, valueDecimals: 3 },
+  { key: 'tz_count_diff', label: 'Δn TZ (разница числа нулей)', axisLabel: 'Δn TZ', color: '#22c55e', axisDecimals: 0, valueDecimals: 0 },
+];
 
 const CURVE_PALETTE = ['#38bdf8', '#a855f7', '#22c55e', '#f59e0b', '#f43f5e', '#14b8a6', '#94a3b8'] as const;
 const GRID_POINTS = 40;
@@ -58,17 +79,39 @@ export function ErrorHistogramChart({
   errorHistograms,
   fallbackHistograms,
   selectedModelId,
+  chartHeight = 260,
+  isExpanded = false,
+  onToggleExpand,
+  showAllModels: controlledShowAll,
 }: ErrorHistogramChartProps) {
-  const [mode, setMode] = useState<HistMode>('sse');
-  const [showAllModels, setShowAllModels] = useState(false);
+  const [mode, setMode] = useState<ErrorHistogramKey>('sse');
+  const [internalShowAll, setInternalShowAll] = useState(false);
+  const showAllModels = controlledShowAll ?? internalShowAll;
+  const pointerDownPosRef = useRef<{ x: number; y: number } | null>(null);
+
+  const availableSpecs = useMemo(() => {
+    const allSets: ErrorHistogramSet[] = Object.values(errorHistograms);
+    if (fallbackHistograms) allSets.push(fallbackHistograms);
+    const present = HIST_METRICS.filter((spec) =>
+      allSets.some((set) => {
+        const entry = set[spec.key];
+        return entry !== undefined && entry.counts.length > 0 && entry.edges.length >= 2;
+      }),
+    );
+    return present.length > 0 ? present : [HIST_METRICS[0]!];
+  }, [errorHistograms, fallbackHistograms]);
+
+  const activeSpec =
+    availableSpecs.find((s) => s.key === mode) ?? availableSpecs[0] ?? HIST_METRICS[0]!;
+  const activeMode = activeSpec.key;
 
   const validAllModelIds = useMemo(
     () =>
       Object.keys(errorHistograms).filter((mid) => {
-        const entry = errorHistograms[mid]?.[mode];
+        const entry = errorHistograms[mid]?.[activeMode];
         return entry !== undefined && entry.counts.length > 0 && entry.edges.length >= 2;
       }),
-    [errorHistograms, mode],
+    [errorHistograms, activeMode],
   );
 
   const totalModelsCount = Object.keys(errorHistograms).length;
@@ -76,14 +119,14 @@ export function ErrorHistogramChart({
 
   const selectedHistPair =
     (selectedModelId ? errorHistograms[selectedModelId] : undefined) ?? fallbackHistograms;
-  const selectedHist = selectedHistPair ? selectedHistPair[mode] : null;
+  const selectedHist = selectedHistPair ? (selectedHistPair[activeMode] ?? null) : null;
 
   const { data, curveModelIds } = useMemo<{ data: uPlot.AlignedData; curveModelIds: string[] }>(() => {
     if (effectiveShowAll) {
       let globalMin = Infinity;
       let globalMax = -Infinity;
       for (const mid of validAllModelIds) {
-        const h = errorHistograms[mid]?.[mode];
+        const h = errorHistograms[mid]?.[activeMode];
         if (!h || h.edges.length < 2) continue;
         const left = h.edges[0] ?? 0;
         const right = h.edges[h.edges.length - 1] ?? left;
@@ -111,7 +154,7 @@ export function ErrorHistogramChart({
 
       const cols: number[][] = [xGrid];
       for (const mid of orderedIds) {
-        const h = errorHistograms[mid]?.[mode];
+        const h = errorHistograms[mid]?.[activeMode];
         if (!h) {
           cols.push(xGrid.map(() => 0));
         } else {
@@ -131,7 +174,7 @@ export function ErrorHistogramChart({
       centers.push(0.5 * (left + right));
     }
     return { data: [centers, selectedHist.counts], curveModelIds: [] };
-  }, [effectiveShowAll, validAllModelIds, errorHistograms, mode, selectedModelId, selectedHist]);
+  }, [effectiveShowAll, validAllModelIds, errorHistograms, activeMode, selectedModelId, selectedHist]);
 
   const buildOptions = useCallback(
     (width: number, height: number): uPlot.Options => {
@@ -149,15 +192,15 @@ export function ErrorHistogramChart({
           axes: [
             {
               ...baseAxisStyle(),
-              label: mode === 'sse' ? 'SSE' : 'MAE |S|',
-              values: (_, vals) => vals.map((v) => (mode === 'sse' ? v.toFixed(1) : v.toFixed(4))),
+              label: activeSpec.axisLabel,
+              values: (_, vals) => vals.map((v) => v.toFixed(activeSpec.axisDecimals)),
             },
             { ...baseAxisStyle(), label: 'Число вариантов', size: 48 },
           ],
           series: [
             {
-              label: mode === 'sse' ? 'SSE' : 'MAE |S|',
-              value: (_, v) => (v == null ? '—' : mode === 'sse' ? v.toFixed(2) : v.toFixed(5)),
+              label: activeSpec.axisLabel,
+              value: (_, v) => (v == null ? '—' : v.toFixed(activeSpec.valueDecimals)),
             },
             ...curveModelIds.map((mid, idx) => {
               const isSel = mid === selectedModelId;
@@ -174,7 +217,7 @@ export function ErrorHistogramChart({
         };
       }
 
-      const color = mode === 'sse' ? '#3b82f6' : '#14b8a6';
+      const color = activeSpec.color;
       const barsBuilder = uPlot.paths.bars?.({ size: [0.85, 100], align: 0 });
       return {
         width,
@@ -189,15 +232,15 @@ export function ErrorHistogramChart({
         axes: [
           {
             ...baseAxisStyle(),
-            label: mode === 'sse' ? 'SSE' : 'MAE |S|',
-            values: (_, vals) => vals.map((v) => (mode === 'sse' ? v.toFixed(1) : v.toFixed(4))),
+            label: activeSpec.axisLabel,
+            values: (_, vals) => vals.map((v) => v.toFixed(activeSpec.axisDecimals)),
           },
           { ...baseAxisStyle(), label: 'Число вариантов', size: 48 },
         ],
         series: [
           {
-            label: mode === 'sse' ? 'SSE' : 'MAE |S|',
-            value: (_, v) => (v == null ? '—' : mode === 'sse' ? v.toFixed(2) : v.toFixed(5)),
+            label: activeSpec.axisLabel,
+            value: (_, v) => (v == null ? '—' : v.toFixed(activeSpec.valueDecimals)),
           },
           {
             label: 'Число вариантов',
@@ -210,59 +253,81 @@ export function ErrorHistogramChart({
         ],
       };
     },
-    [effectiveShowAll, mode, curveModelIds, selectedModelId],
+    [effectiveShowAll, activeSpec, curveModelIds, selectedModelId],
   );
 
   const structureKey = effectiveShowAll
-    ? `hist-all-${mode}-${curveModelIds.join('|')}-${selectedModelId ?? ''}`
-    : `hist-single-${mode}`;
+    ? `hist-all-${activeMode}-${curveModelIds.join('|')}-${selectedModelId ?? ''}-${chartHeight}`
+    : `hist-single-${activeMode}-${chartHeight}`;
 
-  const hasChartData = effectiveShowAll ? curveModelIds.length > 0 : Boolean(selectedHist && selectedHist.counts.length > 0);
+  const hasChartData = effectiveShowAll
+    ? curveModelIds.length > 0
+    : Boolean(selectedHist && selectedHist.counts.length > 0);
+
+  const canClickExpand = Boolean(onToggleExpand && !isExpanded);
 
   return (
-    <div className="card">
-      <div className="section-header">
-        <h2>
-          {effectiveShowAll
-            ? 'Сравнение распределений ошибок моделей'
-            : 'Распределение ошибок выбранной модели'}
-        </h2>
-        <div className="row-wrap" style={{ gap: 6 }}>
-          {totalModelsCount > 1 ? (
+    <div
+      className={`card analytics-chart-card${canClickExpand ? ' is-expandable' : ''}${isExpanded ? ' is-expanded' : ''}`}
+      onPointerDown={(e) => {
+        if (!canClickExpand) return;
+        const target = e.target as HTMLElement | null;
+        if (target?.closest('button, a, input, select')) {
+          pointerDownPosRef.current = null;
+          return;
+        }
+        pointerDownPosRef.current = { x: e.clientX, y: e.clientY };
+      }}
+      onPointerUp={(e) => {
+        if (!canClickExpand || !pointerDownPosRef.current || !onToggleExpand) return;
+        const dx = Math.abs(e.clientX - pointerDownPosRef.current.x);
+        const dy = Math.abs(e.clientY - pointerDownPosRef.current.y);
+        pointerDownPosRef.current = null;
+        if (dx < 4 && dy < 4) {
+          onToggleExpand();
+        }
+      }}
+    >
+      <div className="analytics-card-header">
+        <h2>Распределение ошибок</h2>
+        <div className="analytics-card-controls">
+          <select
+            className="analytics-metric-select"
+            aria-label="Метрика распределения ошибок"
+            value={activeMode}
+            disabled={!hasChartData && availableSpecs.length <= 1}
+            onChange={(e) => setMode(e.target.value as ErrorHistogramKey)}
+          >
+            {availableSpecs.map((spec) => (
+              <option key={spec.key} value={spec.key}>
+                {spec.label}
+              </option>
+            ))}
+          </select>
+          {controlledShowAll === undefined && totalModelsCount > 1 ? (
             <button
               type="button"
               className={`pill${showAllModels ? ' active' : ''}`}
-              onClick={() => setShowAllModels((v) => !v)}
+              onClick={() => setInternalShowAll((v) => !v)}
             >
-              {showAllModels ? 'Только выбранная модель' : 'Показать все модели'}
+              {showAllModels ? 'Только выбранная' : 'Все модели'}
             </button>
           ) : null}
-          <button
-            type="button"
-            className={`pill${mode === 'sse' ? ' active' : ''}`}
-            onClick={() => setMode('sse')}
-          >
-            SSE
-          </button>
-          <button
-            type="button"
-            className={`pill${mode === 'mae_mag' ? ' active' : ''}`}
-            onClick={() => setMode('mae_mag')}
-          >
-            MAE |S|
-          </button>
         </div>
       </div>
 
       {!hasChartData ? (
-        <div className="skeleton" style={{ height: 236 }} />
+        <div className="muted analytics-empty-box">
+          Нет данных распределения ошибок для выбранного фолда (для фолдов без эталонных S-параметров ошибки не
+          вычисляются)
+        </div>
       ) : (
-        <div className="card-deep" style={{ padding: 8 }}>
+        <div className="card-deep analytics-chart-surface">
           <UPlotChart
             structureKey={structureKey}
             buildOptions={buildOptions}
             data={data}
-            height={220}
+            height={chartHeight}
             resetScalesOnDataChange
           />
         </div>

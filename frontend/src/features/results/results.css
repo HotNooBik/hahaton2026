@@ -1,22 +1,30 @@
 /* Results & Leaderboard Page styles */
 
+/* Centered, visually distinct Selected Model Card */
 .selected-model-card {
+  width: min(100%, 1380px);
+  margin: 4px auto 4px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 11px;
+  padding: 13px 18px;
+  background: linear-gradient(180deg, rgba(24, 38, 64, 0.92), rgba(19, 30, 51, 0.98));
+  border-color: rgba(56, 189, 248, 0.24);
+  box-shadow: 0 10px 28px rgba(4, 9, 20, 0.42);
 }
 
 .selected-model-top {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px 16px;
+  gap: 12px;
 }
 
 .selected-model-info {
-  flex: 1 1 460px;
+  flex: 1 1 auto;
   min-width: 0;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -24,15 +32,33 @@
 
 .selected-model-title-row {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   gap: 7px;
+  min-width: 0;
+  overflow: hidden;
 }
 
 .selected-model-title-row h2 {
   margin: 0;
-  font-size: 15.5px;
+  font-size: 15px;
   font-weight: 650;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.selected-model-title-row .model-star-btn,
+.selected-model-title-row .badge {
+  flex-shrink: 0;
+}
+
+.selected-model-author {
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .selected-model-desc {
@@ -43,17 +69,36 @@
 
 .selected-model-actions {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
+  flex-shrink: 0;
 }
 
 .selected-model-metrics {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
-  gap: 8px 14px;
-  padding-top: 9px;
-  border-top: 1px solid var(--border);
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 8px 16px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(148, 163, 184, 0.16);
+}
+
+@media (max-width: 1120px) {
+  .selected-model-top {
+    flex-wrap: wrap;
+  }
+
+  .selected-model-actions {
+    flex-wrap: wrap;
+  }
+}
+
+@media (max-width: 900px) {
+  .selected-model-metrics {
+    grid-auto-flow: row;
+    grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+  }
 }
 
 .selected-metric-cell {
@@ -77,34 +122,312 @@
   text-overflow: ellipsis;
 }
 
-/* Collapsible Training Curves & Error Histogram Section */
-.results-analytics-collapsible {
-  padding: 10px 14px;
+/* Model Analytics Modal (Training Curves + Error Histogram) */
+.results-modal-backdrop.is-analytics-fullscreen {
+  padding: 12px;
 }
 
-.results-analytics-toggle {
-  width: 100%;
+.model-analytics-modal {
+  width: min(1240px, 95vw);
+  max-height: 90vh;
+  transition: width 0.16s ease, height 0.16s ease;
+}
+
+.model-analytics-modal.is-fullscreen {
+  width: calc(100vw - 24px);
+  height: calc(100vh - 24px);
+  max-height: calc(100vh - 24px);
+}
+
+.analytics-mode-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.analytics-modal-body {
+  display: flex;
+  flex-direction: column;
+}
+
+.model-analytics-modal.is-fullscreen .analytics-modal-body {
+  overflow: hidden;
+}
+
+.analytics-modal-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  align-items: stretch;
+}
+
+@media (max-width: 960px) {
+  .analytics-modal-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.analytics-chart-card {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.analytics-card-header {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 8px;
-  padding: 2px 0;
+  flex-wrap: nowrap;
+  min-height: 30px;
+  flex-shrink: 0;
+}
+
+.analytics-card-header h2 {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 650;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.analytics-card-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  flex-wrap: nowrap;
+}
+
+.analytics-metric-select {
+  height: 28px;
+  max-width: 240px;
+  padding: 0 24px 0 9px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg-deep);
+  color: var(--fg);
+  font-size: 12px;
+  font-weight: 550;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.analytics-metric-select:hover:not(:disabled) {
+  border-color: var(--s21);
+  background: var(--card-elevated);
+}
+
+.analytics-metric-select:focus {
+  outline: none;
+  border-color: var(--s21);
+}
+
+.analytics-metric-select:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.analytics-metric-select option {
+  background: #0f172a;
+  color: var(--fg);
+}
+
+.analytics-chart-card.is-expandable {
+  cursor: pointer;
+}
+
+.analytics-chart-card.is-expandable:hover {
+  border-color: rgba(56, 189, 248, 0.55);
+  box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.2);
+}
+
+.analytics-chart-card.is-expanded {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.analytics-chart-surface {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  padding: 10px;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.analytics-chart-surface .uplot {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.analytics-chart-surface .u-legend {
+  display: block;
+  width: 100%;
+  min-height: 28px;
+  max-height: 54px;
+  overflow-y: auto;
+  margin-top: 6px;
+  flex-shrink: 0;
+}
+
+.analytics-chart-card.is-expanded .analytics-chart-surface .u-legend {
+  max-height: 104px;
+}
+
+.analytics-chart-surface .u-legend > tbody {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 3px 12px;
+}
+
+.analytics-chart-surface .u-legend tr.u-series {
+  display: inline-flex;
+  align-items: center;
+}
+
+.analytics-empty-box {
+  flex: 1 1 auto;
+  min-height: 344px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px 16px;
+  text-align: center;
+  font-size: 12.5px;
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  background: rgba(7, 13, 25, 0.45);
+}
+
+/* Compact Integrated Fold Toolbar inside SampleExplorer */
+.explorer-header-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border);
+}
+
+.explorer-header-left {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  min-width: 0;
+}
+
+.explorer-header-left h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 650;
+}
+
+.explorer-header-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.fold-inline-picker {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 6px 2px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-deep);
+}
+
+.fold-inline-label {
+  font-size: 11.5px;
+  color: var(--muted);
+  user-select: none;
+}
+
+.fold-inline-select {
+  height: 26px;
+  min-width: 170px;
+  max-width: 280px;
+  padding: 0 8px 0 4px;
   border: none;
   background: transparent;
   color: var(--fg);
-  font-size: 13.5px;
-  font-weight: 650;
-  cursor: pointer;
-  text-align: left;
-}
-
-.results-analytics-toggle:hover {
-  color: #ffffff;
-}
-
-.results-analytics-arrow {
-  color: var(--s21);
   font-size: 12px;
-  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.fold-inline-select:focus {
+  outline: none;
+}
+
+.fold-inline-select option {
+  background: #0f172a;
+  color: var(--fg);
+}
+
+.fold-confirm-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.fold-delete-mini {
+  padding: 2px 6px;
+  border-radius: 6px;
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 11px;
+  line-height: 1.3;
+}
+
+.fold-delete-mini:hover {
+  border-color: rgba(248, 113, 113, 0.6);
+  color: #fca5a5;
+}
+
+.fold-delete-mini.is-danger {
+  color: #fca5a5;
+  border-color: rgba(248, 113, 113, 0.65);
+  background: rgba(239, 68, 68, 0.14);
+}
+
+.fold-eval-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(14, 165, 233, 0.08);
+  border: 1px solid rgba(56, 189, 248, 0.28);
+}
+
+.fold-progress-track {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.18);
+  overflow: hidden;
+}
+
+.fold-progress-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #38bdf8, #818cf8);
+  transition: width 0.25s ease;
 }
 
 /* Sample Explorer Filters & Infinite Scroll */
@@ -260,75 +583,6 @@
   border-radius: 50%;
   display: inline-block;
   animation: spin 0.7s linear infinite;
-}
-
-/* Fold Selector & Evaluation Bar */
-.fold-bar-card {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 12px 14px;
-}
-
-.fold-bar-top {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px 12px;
-}
-
-.fold-pills-wrap {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-}
-
-.fold-pill-item {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-}
-
-.fold-delete-mini {
-  padding: 2px 6px;
-  border-radius: 999px;
-  border: 1px solid rgba(148, 163, 184, 0.24);
-  background: transparent;
-  color: var(--muted);
-  cursor: pointer;
-  font-size: 11px;
-  line-height: 1.3;
-}
-
-.fold-delete-mini:hover {
-  border-color: rgba(248, 113, 113, 0.6);
-  color: #fca5a5;
-}
-
-.fold-eval-progress {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 8px 10px;
-  border-radius: 8px;
-  background: rgba(14, 165, 233, 0.08);
-  border: 1px solid rgba(56, 189, 248, 0.28);
-}
-
-.fold-progress-track {
-  width: 100%;
-  height: 6px;
-  border-radius: 999px;
-  background: rgba(148, 163, 184, 0.18);
-  overflow: hidden;
-}
-
-.fold-progress-fill {
-  height: 100%;
-  background: linear-gradient(90deg, #38bdf8, #818cf8);
-  transition: width 0.25s ease;
 }
 
 /* Create Fold Modal */

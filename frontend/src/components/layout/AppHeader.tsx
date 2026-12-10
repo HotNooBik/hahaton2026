@@ -36,18 +36,52 @@ export function AppHeader({
     });
   };
 
-  const simHref = filterId ? `/filters/${encodeURIComponent(filterId)}` : '/';
-  const resultsHref = filterId ? `/filters/${encodeURIComponent(filterId)}/results` : '/results';
+  if (filterId) {
+    const simHref = `/filters/${encodeURIComponent(filterId)}`;
+    const resultsHref = `/filters/${encodeURIComponent(filterId)}/results`;
+
+    return (
+      <header className="site-header">
+        <div className="site-header-inner">
+          <div className="site-header-left">
+            <Link to="/" className="btn btn-sm" title="Вернуться к списку проектов СВЧ-фильтров">
+              ← К проектам
+            </Link>
+          </div>
+
+          <div className="site-header-center">
+            <h1 className="site-header-title" title={title}>
+              {title}
+            </h1>
+            <p className="site-header-sub" title={subtitle}>
+              {subtitle}
+            </p>
+          </div>
+
+          <div className="site-header-right">
+            <nav className="nav-links" aria-label="Навигация по проекту">
+              <NavLink to={simHref} end className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}>
+                Симулятор
+              </NavLink>
+              <NavLink
+                to={resultsHref}
+                className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
+                onMouseEnter={prefetchResults}
+                onFocus={prefetchResults}
+              >
+                Результаты и лидерборд
+              </NavLink>
+            </nav>
+          </div>
+        </div>
+      </header>
+    );
+  }
 
   return (
     <header className="card topbar">
       <div className="topbar-title">
         <div className="row-wrap">
-          {filterId ? (
-            <Link to="/" className="btn btn-sm" title="Вернуться к списку проектов СВЧ-фильтров">
-              ← Проекты
-            </Link>
-          ) : null}
           <h1>{title}</h1>
           {verdictStatus ? <Badge className={verdictBadgeClass(verdictStatus)}>{verdictStatus}</Badge> : null}
           {modelName ? <Badge className="mono">{modelName}</Badge> : null}
@@ -55,24 +89,7 @@ export function AppHeader({
         <p className="topbar-sub">{subtitle}</p>
       </div>
 
-      <div className="topbar-right">
-        {rightSlot}
-        {filterId ? (
-          <nav className="nav-links" aria-label="Навигация по проекту">
-            <NavLink to={simHref} end className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}>
-              3D/2D Симулятор
-            </NavLink>
-            <NavLink
-              to={resultsHref}
-              className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`}
-              onMouseEnter={prefetchResults}
-              onFocus={prefetchResults}
-            >
-              Результаты и лидерборд
-            </NavLink>
-          </nav>
-        ) : null}
-      </div>
+      {rightSlot ? <div className="topbar-right">{rightSlot}</div> : null}
     </header>
   );
 }

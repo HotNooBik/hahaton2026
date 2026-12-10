@@ -4,11 +4,15 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
+import csv
+import io
 import json
 from pathlib import Path
+import re
 import struct
 import threading
 from typing import Literal
+import zipfile
 
 from fastapi import (
     BackgroundTasks,
@@ -27,6 +31,8 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 import numpy as np
+
+from starlette.background import BackgroundTask
 
 from app.config import (
     ARTIFACTS_DIR,
@@ -47,12 +53,14 @@ from app.schemas import (
     CreateFilterRequest,
     CreateFoldFromPathRequest,
     EvaluateFoldRequest,
+    ExportParamsRequest,
     FavoriteModelRequest,
     PredictRequest,
     PredictResponse,
     PredictSweepRequest,
 )
 from ml.reference import case01_reference as ref
+from src.case_exporter import build_fold_results_zip, build_model_submission_zip
 from src.fold_manager import BUILTIN_VAL_FOLD_ID, FoldManager
 from src.inference import phase_deg_with_breaks, to_db_clipped
 from src.model_registry import ModelRegistry
@@ -73,7 +81,7 @@ async def lifespan(app: FastAPI):
     fm = FoldManager(
         projects_dir=PROJECTS_DIR,
         project_root=PROJECT_ROOT,
-        allowed_roots=[DATA_DIR, PROJECTS_DIR, ARTIFACTS_DIR],
+        allowed_roots=[PROJECT_ROOT, DATA_DIR, PROJECTS_DIR, ARTIFACTS_DIR],
     )
     default_proj = pm.get_filter(DEFAULT_FILTER_ID)
 
@@ -475,6 +483,91 @@ def get_filter_fold_job(
     if job is None or job["filter_id"] != filter_id or job["fold_id"] != fold_id:
         raise HTTPException(status_code=404, detail=f"Задача '{job_id}' не найдена.")
     return job
+
+
+def _handle_export_fold_results(
+    project: FilterProject,
+    fm: FoldManager,
+    fold_id: str,
+    model_id: str | None,
+) -> FileResponse:
+    mid = _resolve_model_id(project.registry, model_id)
+    try:
+        zip_path, download_name = build_fold_results_zip(
+            project,
+            fm,
+            fold_id,
+            mid,
+            artifacts_dir=ARTIFACTS_DIR,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=f"Фолд '{fold_id}' не найден.") from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    return FileResponse(
+        path=zip_path,
+        media_type="application/zip",
+        filename=download_name,
+        headers={"Access-Control-Expose-Headers": "Content-Disposition"},
+        background=BackgroundTask(zip_path.unlink, missing_ok=True),
+    )
+
+
+@app.get("/api/folds/{fold_id}/export-results", tags=["folds"])
+def export_default_fold_results(
+    request: Request,
+    fold_id: str,
+    model_id: str | None = Query(default=None),
+) -> FileResponse:
+    project = _resolve_project(request.app.state, DEFAULT_FILTER_ID)
+    return _handle_export_fold_results(project, request.app.state.fold_manager, fold_id, model_id)
+
+
+@app.get("/api/filters/{filter_id}/folds/{fold_id}/export-results", tags=["folds"])
+def export_filter_fold_results(
+    request: Request,
+    filter_id: str,
+    fold_id: str,
+    model_id: str | None = Query(default=None),
+) -> FileResponse:
+    project = _resolve_project(request.app.state, filter_id)
+    return _handle_export_fold_results(project, request.app.state.fold_manager, fold_id, model_id)
+
+
+def _handle_export_model_bundle(project: FilterProject, model_id: str) -> FileResponse:
+    mid = _resolve_model_id(project.registry, model_id)
+    try:
+        zip_path, download_name = build_model_submission_zip(
+            project,
+            mid,
+            project_root=PROJECT_ROOT,
+            artifacts_dir=ARTIFACTS_DIR,
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    return FileResponse(
+        path=zip_path,
+        media_type="application/zip",
+        filename=download_name,
+        headers={"Access-Control-Expose-Headers": "Content-Disposition"},
+        background=BackgroundTask(zip_path.unlink, missing_ok=True),
+    )
+
+
+@app.get("/api/models/{model_id}/export", tags=["models"])
+def export_default_model_bundle(request: Request, model_id: str) -> FileResponse:
+    project = _resolve_project(request.app.state, DEFAULT_FILTER_ID)
+    return _handle_export_model_bundle(project, model_id)
+
+
+@app.get("/api/filters/{filter_id}/models/{model_id}/export", tags=["filters"])
+def export_filter_model_bundle(request: Request, filter_id: str, model_id: str) -> FileResponse:
+    project = _resolve_project(request.app.state, filter_id)
+    return _handle_export_model_bundle(project, model_id)
 
 
 def _handle_list_models(project: FilterProject) -> dict[str, object]:
@@ -1198,6 +1291,92 @@ def _overlay_fold_metrics(entry: dict, diag: dict | None, *, is_custom_fold: boo
     return out
 
 
+_HISTORY_METRIC_KEYS = (
+    "val_r2",
+    "val_mag_mae",
+    "val_loss",
+    "train_loss",
+    "val_tz_f1",
+    "val_pb_gd_ns",
+    "val_sb_phase_p95_deg",
+)
+
+_EXTRA_HIST_METRICS = (
+    "tz_mismatch_mhz",
+    "tz_depth_diff_db",
+    "target_freq_db_diff",
+    "passband_max_db_diff",
+    "tz_count_diff",
+)
+
+
+def _compute_histogram_payload(values: list[float], *, discrete_int: bool = False) -> dict[str, list] | None:
+    if not values:
+        return None
+    arr = np.asarray(values, dtype=np.float64)
+    arr = arr[np.isfinite(arr)]
+    if arr.size == 0:
+        return None
+    if discrete_int:
+        lo = int(np.floor(np.min(arr)))
+        hi = int(np.ceil(np.max(arr)))
+        edges = np.arange(lo - 0.5, hi + 1.5, 1.0, dtype=np.float64)
+        counts, edges = np.histogram(arr, bins=edges)
+        return {"counts": counts.tolist(), "edges": [round(float(e), 4) for e in edges]}
+    vmin = float(np.min(arr))
+    vmax = float(np.max(arr))
+    if vmax <= vmin + 1e-12:
+        span = max(abs(vmin) * 0.1, 1e-3)
+        counts, edges = np.histogram(arr, bins=1, range=(vmin - span, vmax + span))
+    else:
+        n_bins = min(28, max(6, int(arr.size // 25)))
+        counts, edges = np.histogram(arr, bins=n_bins)
+    return {"counts": counts.tolist(), "edges": [round(float(e), 6) for e in edges]}
+
+
+def _extract_diag_histograms(diag: dict | None) -> dict[str, dict[str, list]]:
+    if not isinstance(diag, dict) or not diag.get("has_ground_truth", True):
+        return {}
+    out: dict[str, dict[str, list]] = {}
+    raw_hists = diag.get("histograms")
+    if isinstance(raw_hists, dict):
+        for k, v in raw_hists.items():
+            if isinstance(v, dict) and v.get("counts") and v.get("edges"):
+                out[str(k)] = v
+
+    samples = diag.get("samples")
+    if isinstance(samples, list) and samples:
+        for key in _EXTRA_HIST_METRICS:
+            if key in out:
+                continue
+            vals = [
+                float(row[key])
+                for row in samples
+                if isinstance(row, dict) and row.get(key) is not None
+            ]
+            h = _compute_histogram_payload(vals, discrete_int=(key == "tz_count_diff"))
+            if h is not None:
+                out[key] = h
+    return out
+
+
+def _compact_history_rows(hist: list[dict]) -> list[dict[str, object]]:
+    out: list[dict[str, object]] = []
+    for row in hist:
+        if "epoch" not in row:
+            continue
+        item: dict[str, object] = {"epoch": row["epoch"]}
+        has_any = False
+        for k in _HISTORY_METRIC_KEYS:
+            v = row.get(k)
+            if isinstance(v, (int, float)) and np.isfinite(v):
+                item[k] = round(float(v), 6)
+                has_any = True
+        if has_any:
+            out.append(item)
+    return out
+
+
 def _handle_training_summary(
     project: FilterProject,
     fm: FoldManager,
@@ -1256,14 +1435,13 @@ def _handle_training_summary(
         if entry["has_history"]:
             hist = registry.get_history(eid)
             if hist:
-                histories[eid] = [
-                    {"epoch": row["epoch"], "val_r2": round(float(row["val_r2"]), 6)}
-                    for row in hist
-                    if "val_r2" in row
-                ]
+                compact_rows = _compact_history_rows(hist)
+                if compact_rows:
+                    histories[eid] = compact_rows
         model_diag = fm.get_diagnostics(project, active_fold_id, eid) if active_fold_id else None
-        if model_diag is not None:
-            error_histograms[eid] = model_diag["histograms"]
+        hists = _extract_diag_histograms(model_diag)
+        if hists:
+            error_histograms[eid] = hists
         overlaid_models.append(_overlay_fold_metrics(entry, model_diag, is_custom_fold=is_custom_fold))
 
     return {
@@ -1320,6 +1498,142 @@ def schedule_filter_predict_sweep(
 ) -> dict[str, object]:
     project = _resolve_project(request.app.state, filter_id)
     return _handle_predict_sweep(project, request.app.state.predict_cache, payload, background_tasks)
+
+
+def _handle_export_params(project: FilterProject, payload: ExportParamsRequest) -> Response:
+    missing = [n for n in project.parameter_names if n not in payload.params]
+    if missing:
+        raise HTTPException(
+            status_code=422,
+            detail="Отсутствуют параметры в params: " + ", ".join(missing),
+        )
+    vec = [float(payload.params[name]) for name in project.parameter_names]
+    raw_sid = (payload.sample_id or "").strip()
+    if raw_sid:
+        sample_id = re.sub(r"[^a-zA-Z0-9._-]+", "_", raw_sid).strip("._-") or f"{project.filter_id}_000000"
+    else:
+        default_prefix = "case01" if project.filter_id == DEFAULT_FILTER_ID else project.filter_id
+        sample_id = f"{default_prefix}_000000"
+
+    f_hz_arr = np.asarray(project.f_hz, dtype=np.float64)
+    step_hz = float(np.median(np.diff(f_hz_arr))) if f_hz_arr.size > 1 else 0.0
+
+    def _geometry_csv_bytes() -> bytes:
+        buf = io.StringIO()
+        writer = csv.writer(buf, lineterminator="\n")
+        writer.writerow(["sample_id", *project.parameter_names])
+        writer.writerow([sample_id, *(repr(v) for v in vec)])
+        return buf.getvalue().encode("utf-8")
+
+    def _frequency_csv_bytes() -> bytes:
+        buf = io.StringIO()
+        writer = csv.writer(buf, lineterminator="\n")
+        writer.writerow(["frequency_hz"])
+        for freq in f_hz_arr.tolist():
+            writer.writerow([int(freq) if float(freq).is_integer() else repr(float(freq))])
+        return buf.getvalue().encode("utf-8")
+
+    def _inputs_npz_bytes() -> bytes:
+        buf = io.BytesIO()
+        np.savez(
+            buf,
+            sample_id=np.asarray([sample_id]),
+            parameter_names=np.asarray(list(project.parameter_names)),
+            X_mm=np.asarray([vec], dtype=np.float64),
+            f_hz=f_hz_arr,
+        )
+        return buf.getvalue()
+
+    def _dataset_info_dict() -> dict[str, object]:
+        return {
+            "case": 1 if project.filter_id == DEFAULT_FILTER_ID else project.filter_id,
+            "filter_id": project.filter_id,
+            "samples": 1,
+            "geometry_unit": "mm",
+            "parameter_names": list(project.parameter_names),
+            "frequency_unit": "Hz",
+            "frequency_points": int(f_hz_arr.size),
+            "frequency_start_hz": float(f_hz_arr[0]) if f_hz_arr.size else float(project.f_min_hz),
+            "frequency_end_hz": float(f_hz_arr[-1]) if f_hz_arr.size else float(project.f_max_hz),
+            "nominal_frequency_step_hz": round(step_hz, 6),
+            "reference_impedance_ohm": 50,
+            "csv_and_npz": "Two equivalent representations of the same 1 input; no target S included",
+        }
+
+    fmt = payload.format
+    if fmt == "csv":
+        content = _geometry_csv_bytes()
+        filename = f"{sample_id}_geometry.csv"
+        media_type = "text/csv; charset=utf-8"
+    elif fmt == "npz":
+        content = _inputs_npz_bytes()
+        filename = f"{sample_id}_inputs.npz"
+        media_type = "application/octet-stream"
+    elif fmt == "dataset_npz":
+        mid = _resolve_model_id(project.registry, payload.model_id)
+        try:
+            model = project.registry.get_model(mid)
+            x_arr = np.asarray([vec], dtype=np.float64)
+            s_pred = model.predict(x_arr, f_hz_arr, check_bounds=False)
+            s_c128 = np.asarray(s_pred, dtype=np.complex128).copy()
+            s_c128[:, :, 0, 1] = s_c128[:, :, 1, 0]
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"Ошибка модели '{mid}': {exc}") from exc
+        ds_buf = io.BytesIO()
+        np.savez(
+            ds_buf,
+            X=x_arr,
+            f_hz=f_hz_arr,
+            S=s_c128,
+            filenames=np.asarray([f"{sample_id}.s2p"]),
+        )
+        content = ds_buf.getvalue()
+        filename = f"{sample_id}_dataset.npz"
+        media_type = "application/octet-stream"
+    elif fmt == "json":
+        info = _dataset_info_dict()
+        info["sample_id"] = sample_id
+        info["params"] = {name: val for name, val in zip(project.parameter_names, vec)}
+        info["X_mm"] = vec
+        content = (json.dumps(info, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+        filename = f"{sample_id}_params.json"
+        media_type = "application/json; charset=utf-8"
+    else:
+        zip_buf = io.BytesIO()
+        with zipfile.ZipFile(zip_buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("geometry.csv", _geometry_csv_bytes())
+            zf.writestr("frequency_hz.csv", _frequency_csv_bytes())
+            zf.writestr("inputs.npz", _inputs_npz_bytes())
+            zf.writestr(
+                "dataset_info.json",
+                (json.dumps(_dataset_info_dict(), ensure_ascii=False, indent=2) + "\n").encode("utf-8"),
+            )
+        content = zip_buf.getvalue()
+        filename = f"{sample_id}_closed_test.zip"
+        media_type = "application/zip"
+
+    return Response(
+        content=content,
+        media_type=media_type,
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Access-Control-Expose-Headers": "Content-Disposition",
+        },
+    )
+
+
+@app.post("/api/export-params", tags=["case01"])
+def export_default_params(request: Request, payload: ExportParamsRequest) -> Response:
+    project = _resolve_project(request.app.state, DEFAULT_FILTER_ID)
+    return _handle_export_params(project, payload)
+
+
+@app.post("/api/filters/{filter_id}/export-params", tags=["filters"])
+def export_filter_params(request: Request, filter_id: str, payload: ExportParamsRequest) -> Response:
+    project = _resolve_project(request.app.state, filter_id)
+    return _handle_export_params(project, payload)
 
 
 @app.get("/api/training-summary", tags=["case01"])
@@ -1380,6 +1694,7 @@ def _handle_eval_samples(
             "model_id": None,
             "fold_id": fold_id,
             "split": fold_id,
+            "has_ground_truth": True,
             "evaluated": False,
             "category": category,
             "total_in_split": 0,
@@ -1392,12 +1707,14 @@ def _handle_eval_samples(
             "histograms": {},
         }
 
+    fold_has_gt = bool(fold_meta.get("has_ground_truth", True))
     mid = _resolve_model_id_optional(project.registry, model_id)
     if mid is None:
         return {
             "model_id": None,
             "fold_id": fold_id,
             "split": fold_id,
+            "has_ground_truth": fold_has_gt,
             "evaluated": False,
             "category": category,
             "total_in_split": fold_meta["n_samples"],
@@ -1415,6 +1732,7 @@ def _handle_eval_samples(
             "model_id": mid,
             "fold_id": fold_id,
             "split": fold_id,
+            "has_ground_truth": fold_has_gt,
             "evaluated": False,
             "category": category,
             "total_in_split": fold_meta["n_samples"],
@@ -1427,7 +1745,8 @@ def _handle_eval_samples(
             "histograms": {},
         }
 
-    if category == "all":
+    has_gt = bool(diag.get("has_ground_truth", fold_has_gt))
+    if category == "all" or not has_gt:
         items = list(diag["samples"])
     else:
         items = list(diag["top_lists"][category])
@@ -1440,48 +1759,68 @@ def _handle_eval_samples(
             if query_str in str(row["sample_id"]) or query_str in row["filename"].lower()
         ]
 
-    if sse_min is not None:
-        items = [row for row in items if float(row["sse"]) >= sse_min]
-    if sse_max is not None:
-        items = [row for row in items if float(row["sse"]) <= sse_max]
-    if mae_min is not None:
-        items = [row for row in items if float(row["mae_mag"]) >= mae_min]
-    if mae_max is not None:
-        items = [row for row in items if float(row["mae_mag"]) <= mae_max]
-    if target_db_min is not None:
-        items = [row for row in items if float(row["target_freq_db_diff"]) >= target_db_min]
-    if target_db_max is not None:
-        items = [row for row in items if float(row["target_freq_db_diff"]) <= target_db_max]
-    if tz_mismatch_min is not None or tz_mismatch_max is not None:
-        filtered_tz = []
-        for row in items:
-            tz_val = row.get("tz_mismatch_mhz")
-            if tz_val is None:
-                continue
-            tz_f = float(tz_val)
-            if tz_mismatch_min is not None and tz_f < tz_mismatch_min:
-                continue
-            if tz_mismatch_max is not None and tz_f > tz_mismatch_max:
-                continue
-            filtered_tz.append(row)
-        items = filtered_tz
-    if tz_count_diff_only:
-        items = [row for row in items if int(row.get("tz_count_diff", 0)) != 0]
+    if has_gt:
+        if sse_min is not None:
+            items = [row for row in items if row.get("sse") is not None and float(row["sse"]) >= sse_min]
+        if sse_max is not None:
+            items = [row for row in items if row.get("sse") is not None and float(row["sse"]) <= sse_max]
+        if mae_min is not None:
+            items = [row for row in items if row.get("mae_mag") is not None and float(row["mae_mag"]) >= mae_min]
+        if mae_max is not None:
+            items = [row for row in items if row.get("mae_mag") is not None and float(row["mae_mag"]) <= mae_max]
+        if target_db_min is not None:
+            items = [
+                row
+                for row in items
+                if row.get("target_freq_db_diff") is not None and float(row["target_freq_db_diff"]) >= target_db_min
+            ]
+        if target_db_max is not None:
+            items = [
+                row
+                for row in items
+                if row.get("target_freq_db_diff") is not None and float(row["target_freq_db_diff"]) <= target_db_max
+            ]
+        if tz_mismatch_min is not None or tz_mismatch_max is not None:
+            filtered_tz = []
+            for row in items:
+                tz_val = row.get("tz_mismatch_mhz")
+                if tz_val is None:
+                    continue
+                tz_f = float(tz_val)
+                if tz_mismatch_min is not None and tz_f < tz_mismatch_min:
+                    continue
+                if tz_mismatch_max is not None and tz_f > tz_mismatch_max:
+                    continue
+                filtered_tz.append(row)
+            items = filtered_tz
+        if tz_count_diff_only:
+            items = [row for row in items if int(row.get("tz_count_diff") or 0) != 0]
 
+    gt_only_sorts = {
+        "sse",
+        "mae_mag",
+        "target_freq_db_diff",
+        "passband_max_db_diff",
+        "tz_mismatch_mhz",
+        "tz_count_diff",
+    }
+    eff_sort_by = sort_by
     is_desc = sort_dir == "desc"
-    if sort_by == "filename":
+    if not has_gt and eff_sort_by in gt_only_sorts:
+        eff_sort_by = "sample_id"
+        is_desc = False
+
+    if eff_sort_by == "filename":
         items.sort(key=lambda r: Path(r["filename"]).name.lower(), reverse=is_desc)
-    elif sort_by == "tz_mismatch_mhz":
+    else:
         items.sort(
             key=lambda r: (
-                r.get("tz_mismatch_mhz") is None,
-                (-float(r["tz_mismatch_mhz"]) if is_desc else float(r["tz_mismatch_mhz"]))
-                if r.get("tz_mismatch_mhz") is not None
+                r.get(eff_sort_by) is None,
+                (-float(r[eff_sort_by]) if is_desc else float(r[eff_sort_by]))
+                if r.get(eff_sort_by) is not None
                 else 0.0,
             )
         )
-    else:
-        items.sort(key=lambda r: float(r[sort_by]), reverse=is_desc)
 
     total_filtered = len(items)
     page = items[offset : offset + limit]
@@ -1492,13 +1831,19 @@ def _handle_eval_samples(
             "dataset_idx": r["dataset_idx"],
             "filename": Path(r["filename"]).name,
             "full_path": r["filename"],
-            "sse": r["sse"],
-            "mae_mag": r["mae_mag"],
-            "target_freq_db_diff": r["target_freq_db_diff"],
-            "passband_max_db_diff": r["passband_max_db_diff"],
-            "tz_count_diff": r["tz_count_diff"],
-            "tz_mismatch_mhz": r["tz_mismatch_mhz"],
-            "tz_depth_diff_db": r["tz_depth_diff_db"],
+            "sse": r.get("sse"),
+            "mae_mag": r.get("mae_mag"),
+            "target_freq_db_diff": r.get("target_freq_db_diff"),
+            "passband_max_db_diff": r.get("passband_max_db_diff"),
+            "tz_count_diff": r.get("tz_count_diff"),
+            "tz_mismatch_mhz": r.get("tz_mismatch_mhz"),
+            "tz_depth_diff_db": r.get("tz_depth_diff_db"),
+            "s21_f0_db": r.get("s21_f0_db"),
+            "max_sigma_max": r.get("max_sigma_max"),
+            "is_passive": r.get("is_passive"),
+            "tz_left_count": r.get("tz_left_count"),
+            "tz_right_count": r.get("tz_right_count"),
+            "tz_total_count": r.get("tz_total_count"),
         }
         for r in page
     ]
@@ -1507,6 +1852,7 @@ def _handle_eval_samples(
         "model_id": mid,
         "fold_id": fold_id,
         "split": fold_id,
+        "has_ground_truth": has_gt,
         "evaluated": True,
         "category": category,
         "total_in_split": diag["n_samples"],
@@ -1516,7 +1862,7 @@ def _handle_eval_samples(
         "returned": len(slim_items),
         "has_more": (offset + len(slim_items)) < total_filtered,
         "items": slim_items,
-        "histograms": diag["histograms"],
+        "histograms": _extract_diag_histograms(diag),
     }
 
 
@@ -1549,49 +1895,67 @@ def _handle_eval_sample_detail(
 
     row = diag["samples"][sample_id]
     x_vec = ds["X"][sample_id]
-    s_true = ds["S_true"][sample_id]
     s_pred = s_pred_all[sample_id]
+    has_gt = bool(diag.get("has_ground_truth", True)) and ds.get("S_true") is not None
 
     params_dict = {
         name: round(float(val), 6)
         for name, val in zip(project.parameter_names, x_vec)
     }
 
-    err_s11 = np.abs(s_pred[:, 0, 0] - s_true[:, 0, 0])
-    err_s21 = np.abs(s_pred[:, 1, 0] - s_true[:, 1, 0])
-    err_s22 = np.abs(s_pred[:, 1, 1] - s_true[:, 1, 1])
-    err_rms = np.sqrt((err_s11**2 + err_s21**2 + err_s22**2) / 3.0)
+    true_payload: dict[str, object] | None = None
+    complex_error_payload: dict[str, object] | None = None
+    if has_gt:
+        s_true = ds["S_true"][sample_id]
+        err_s11 = np.abs(s_pred[:, 0, 0] - s_true[:, 0, 0])
+        err_s21 = np.abs(s_pred[:, 1, 0] - s_true[:, 1, 0])
+        err_s22 = np.abs(s_pred[:, 1, 1] - s_true[:, 1, 1])
+        err_rms = np.sqrt((err_s11**2 + err_s21**2 + err_s22**2) / 3.0)
+        true_payload = {
+            "s11_db": np.round(to_db_clipped(s_true[:, 0, 0]), 3).tolist(),
+            "s21_db": np.round(to_db_clipped(s_true[:, 1, 0]), 3).tolist(),
+            "s22_db": np.round(to_db_clipped(s_true[:, 1, 1]), 3).tolist(),
+            "s11_phase_deg": phase_deg_with_breaks(s_true[:, 0, 0], decimals=2),
+            "s21_phase_deg": phase_deg_with_breaks(s_true[:, 1, 0], decimals=2),
+            "s22_phase_deg": phase_deg_with_breaks(s_true[:, 1, 1], decimals=2),
+            "transmission_zeros": row.get("tz_true", {"left": [], "right": []}),
+        }
+        complex_error_payload = {
+            "s11": np.round(err_s11, 5).tolist(),
+            "s21": np.round(err_s21, 5).tolist(),
+            "s22": np.round(err_s22, 5).tolist(),
+            "rms": np.round(err_rms, 5).tolist(),
+        }
 
     return JSONResponse(
         content={
             "model_id": mid,
             "fold_id": fold_id,
             "split": fold_id,
+            "has_ground_truth": has_gt,
             "sample_id": sample_id,
             "dataset_idx": row["dataset_idx"],
             "filename": ds["filenames"][sample_id],
             "metrics": {
-                "sse": row["sse"],
-                "mae_mag": row["mae_mag"],
-                "target_freq_db_diff": row["target_freq_db_diff"],
-                "passband_max_db_diff": row["passband_max_db_diff"],
-                "tz_count_diff": row["tz_count_diff"],
-                "tz_mismatch_mhz": row["tz_mismatch_mhz"],
-                "tz_depth_diff_db": row["tz_depth_diff_db"],
+                "sse": row.get("sse"),
+                "mae_mag": row.get("mae_mag"),
+                "target_freq_db_diff": row.get("target_freq_db_diff"),
+                "passband_max_db_diff": row.get("passband_max_db_diff"),
+                "tz_count_diff": row.get("tz_count_diff"),
+                "tz_mismatch_mhz": row.get("tz_mismatch_mhz"),
+                "tz_depth_diff_db": row.get("tz_depth_diff_db"),
+                "s21_f0_db": row.get("s21_f0_db"),
+                "max_sigma_max": row.get("max_sigma_max"),
+                "is_passive": row.get("is_passive"),
+                "tz_left_count": row.get("tz_left_count"),
+                "tz_right_count": row.get("tz_right_count"),
+                "tz_total_count": row.get("tz_total_count"),
             },
             "params": params_dict,
             "geometry_mm": [round(float(v), 6) for v in x_vec],
             "f_ghz": [] if compact else ds["f_ghz"],
             "f0_ghz": project.target_freq_ghz,
-            "true": {
-                "s11_db": np.round(to_db_clipped(s_true[:, 0, 0]), 3).tolist(),
-                "s21_db": np.round(to_db_clipped(s_true[:, 1, 0]), 3).tolist(),
-                "s22_db": np.round(to_db_clipped(s_true[:, 1, 1]), 3).tolist(),
-                "s11_phase_deg": phase_deg_with_breaks(s_true[:, 0, 0], decimals=2),
-                "s21_phase_deg": phase_deg_with_breaks(s_true[:, 1, 0], decimals=2),
-                "s22_phase_deg": phase_deg_with_breaks(s_true[:, 1, 1], decimals=2),
-                "transmission_zeros": row["tz_true"],
-            },
+            "true": true_payload,
             "pred": {
                 "s11_db": np.round(to_db_clipped(s_pred[:, 0, 0]), 3).tolist(),
                 "s21_db": np.round(to_db_clipped(s_pred[:, 1, 0]), 3).tolist(),
@@ -1599,14 +1963,9 @@ def _handle_eval_sample_detail(
                 "s11_phase_deg": phase_deg_with_breaks(s_pred[:, 0, 0], decimals=2),
                 "s21_phase_deg": phase_deg_with_breaks(s_pred[:, 1, 0], decimals=2),
                 "s22_phase_deg": phase_deg_with_breaks(s_pred[:, 1, 1], decimals=2),
-                "transmission_zeros": row["tz_pred"],
+                "transmission_zeros": row.get("tz_pred", {"left": [], "right": []}),
             },
-            "complex_error": {
-                "s11": np.round(err_s11, 5).tolist(),
-                "s21": np.round(err_s21, 5).tolist(),
-                "s22": np.round(err_s22, 5).tolist(),
-                "rms": np.round(err_rms, 5).tolist(),
-            },
+            "complex_error": complex_error_payload,
         }
     )
 
@@ -1630,6 +1989,9 @@ def get_eval_samples(
         "passband_max_db_diff",
         "tz_mismatch_mhz",
         "tz_count_diff",
+        "s21_f0_db",
+        "max_sigma_max",
+        "tz_total_count",
     ] = Query(default="sse"),
     sort_dir: Literal["asc", "desc"] = Query(default="desc"),
     sse_min: float | None = Query(default=None),
@@ -1686,6 +2048,9 @@ def get_filter_eval_samples(
         "passband_max_db_diff",
         "tz_mismatch_mhz",
         "tz_count_diff",
+        "s21_f0_db",
+        "max_sigma_max",
+        "tz_total_count",
     ] = Query(default="sse"),
     sort_dir: Literal["asc", "desc"] = Query(default="desc"),
     sse_min: float | None = Query(default=None),

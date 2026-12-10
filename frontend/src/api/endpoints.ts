@@ -1,4 +1,4 @@
-import { buildQuery, requestJson } from './client';
+import { buildQuery, requestBlob, requestJson } from './client';
 import type {
   AppConfig,
   CreateFilterRequest,
@@ -13,6 +13,7 @@ import type {
   EvalSamplesResponse,
   EvaluateFoldRequest,
   EvaluateFoldResponse,
+  ExportParamsRequest,
   FavoriteModelResponse,
   FiltersListResponse,
   FoldsListResponse,
@@ -91,6 +92,32 @@ export const api = {
         signal,
       },
     ),
+
+  exportParams: (filterId: string | null | undefined, body: ExportParamsRequest, signal?: AbortSignal) =>
+    requestBlob(`${filterPrefix(filterId)}/export-params`, {
+      method: 'POST',
+      body,
+      signal,
+    }),
+
+  exportFoldResults: (
+    filterId: string | null | undefined,
+    foldId: string,
+    modelId: string | null,
+    signal?: AbortSignal,
+  ) =>
+    requestBlob(
+      `${filterPrefix(filterId)}/folds/${encodeURIComponent(foldId)}/export-results${buildQuery({
+        model_id: modelId,
+      })}`,
+      { method: 'GET', signal },
+    ),
+
+  exportModelBundle: (filterId: string | null | undefined, modelId: string, signal?: AbortSignal) =>
+    requestBlob(`${filterPrefix(filterId)}/models/${encodeURIComponent(modelId)}/export`, {
+      method: 'GET',
+      signal,
+    }),
 
   listFolds: (filterId?: string | null, signal?: AbortSignal) =>
     requestJson<FoldsListResponse>(`${filterPrefix(filterId)}/folds`, { signal }),

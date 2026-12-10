@@ -1,4 +1,22 @@
-/* Simulator Page Extensions: Collapsible TZ Drawer & Parameter OOB/Selection States */
+/* Simulator Page Extensions: Centered Model Bar, Collapsible TZ Drawer & Parameter OOB/Selection States */
+
+.sim-model-bar-card {
+  width: fit-content;
+  max-width: 100%;
+  margin: 0 auto;
+  padding: 9px 16px;
+  background: linear-gradient(180deg, rgba(24, 38, 64, 0.9), rgba(19, 30, 51, 0.96));
+  border-color: rgba(56, 189, 248, 0.22);
+  box-shadow: 0 8px 22px rgba(4, 9, 20, 0.36);
+}
+
+.sim-model-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px 10px;
+}
 
 .charts-tz-shell {
   display: flex;
@@ -252,4 +270,95 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* Export Parameters Dropdown (Simulator & Fullscreen All-Params) */
+.export-params-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.export-params-btn.is-open {
+  border-color: var(--s21);
+  background: var(--card-elevated);
+}
+
+.export-params-caret {
+  font-size: 10px;
+  color: var(--muted);
+  margin-left: 1px;
+}
+
+.export-params-menu {
+  position: fixed;
+  z-index: 1500;
+  width: 310px;
+  padding: 6px;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  background: rgba(11, 18, 32, 0.97);
+  backdrop-filter: blur(12px);
+  box-shadow: 0 16px 38px rgba(0, 0, 0, 0.62);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.export-params-menu-head {
+  padding: 4px 8px 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+  margin-bottom: 2px;
+}
+
+.export-params-item {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 7px 9px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--fg);
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.export-params-item:hover:not(:disabled) {
+  background: rgba(56, 189, 248, 0.12);
+  border-color: rgba(56, 189, 248, 0.35);
+}
+
+.export-params-item:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.export-params-item-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.export-params-item-title {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.export-params-ext {
+  font-size: 10.5px;
+  color: var(--s21);
+  opacity: 0.9;
+}
+
+.export-params-item-desc {
+  font-size: 11px;
+  color: var(--muted);
+  line-height: 1.3;
 }

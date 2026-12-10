@@ -84,33 +84,41 @@ export const SampleComparisonCharts = memo(function SampleComparisonCharts({
   onResetZoom,
 }: SampleComparisonChartsProps) {
   const [hoveredTz, setHoveredTz] = useState<HoveredCompareTz | null>(null);
+  const hasTrue = detail.has_ground_truth !== false && detail.true !== null;
+
   const xRange = useMemo(
     () => resolveXRange(zoomMode, detail.f_ghz, customXRange),
     [zoomMode, detail.f_ghz, customXRange],
   );
 
-  const structureKey = `${visibleS.s21}-${visibleS.s11}-${visibleS.s22}`;
+  const structureKey = `${hasTrue ? 'gt' : 'pred'}-${visibleS.s21}-${visibleS.s11}-${visibleS.s22}`;
 
   const buildMagOptions = useCallback(
     (width: number, height: number): uPlot.Options => {
       const series: uPlot.Series[] = [{ label: 'f (ГГц)', value: (_, v) => (v == null ? '—' : `${v.toFixed(4)}`) }];
-      if (visibleS.s21) {
-        series.push(
-          { label: '|S₂₁| true', stroke: CHART_COLORS.s21, width: 2.2 },
-          { label: '|S₂₁| pred', stroke: '#f59e0b', width: 1.8, dash: [6, 4] },
-        );
-      }
-      if (visibleS.s11) {
-        series.push(
-          { label: '|S₁₁| true', stroke: CHART_COLORS.s11, width: 1.6 },
-          { label: '|S₁₁| pred', stroke: '#fb7185', width: 1.4, dash: [6, 4] },
-        );
-      }
-      if (visibleS.s22) {
-        series.push(
-          { label: '|S₂₂| true', stroke: CHART_COLORS.s22, width: 1.4 },
-          { label: '|S₂₂| pred', stroke: '#d8b4fe', width: 1.3, dash: [6, 4] },
-        );
+      if (hasTrue) {
+        if (visibleS.s21) {
+          series.push(
+            { label: '|S₂₁| true', stroke: CHART_COLORS.s21, width: 2.2 },
+            { label: '|S₂₁| pred', stroke: '#f59e0b', width: 1.8, dash: [6, 4] },
+          );
+        }
+        if (visibleS.s11) {
+          series.push(
+            { label: '|S₁₁| true', stroke: CHART_COLORS.s11, width: 1.6 },
+            { label: '|S₁₁| pred', stroke: '#fb7185', width: 1.4, dash: [6, 4] },
+          );
+        }
+        if (visibleS.s22) {
+          series.push(
+            { label: '|S₂₂| true', stroke: CHART_COLORS.s22, width: 1.4 },
+            { label: '|S₂₂| pred', stroke: '#d8b4fe', width: 1.3, dash: [6, 4] },
+          );
+        }
+      } else {
+        if (visibleS.s21) series.push({ label: '|S₂₁| pred', stroke: CHART_COLORS.s21, width: 2.2 });
+        if (visibleS.s11) series.push({ label: '|S₁₁| pred', stroke: CHART_COLORS.s11, width: 1.6 });
+        if (visibleS.s22) series.push({ label: '|S₂₂| pred', stroke: CHART_COLORS.s22, width: 1.5 });
       }
       return {
         width,
@@ -124,29 +132,35 @@ export const SampleComparisonCharts = memo(function SampleComparisonCharts({
         series,
       };
     },
-    [visibleS.s21, visibleS.s11, visibleS.s22],
+    [hasTrue, visibleS.s21, visibleS.s11, visibleS.s22],
   );
 
   const buildPhaseOptions = useCallback(
     (width: number, height: number): uPlot.Options => {
       const series: uPlot.Series[] = [{ label: 'f (ГГц)', value: (_, v) => (v == null ? '—' : `${v.toFixed(4)}`) }];
-      if (visibleS.s21) {
-        series.push(
-          { label: '∠S₂₁ true', stroke: CHART_COLORS.s21, width: 1.9, spanGaps: false },
-          { label: '∠S₂₁ pred', stroke: '#f59e0b', width: 1.6, dash: [6, 4], spanGaps: false },
-        );
-      }
-      if (visibleS.s11) {
-        series.push(
-          { label: '∠S₁₁ true', stroke: CHART_COLORS.s11, width: 1.4, spanGaps: false },
-          { label: '∠S₁₁ pred', stroke: '#fb7185', width: 1.3, dash: [6, 4], spanGaps: false },
-        );
-      }
-      if (visibleS.s22) {
-        series.push(
-          { label: '∠S₂₂ true', stroke: CHART_COLORS.s22, width: 1.3, spanGaps: false },
-          { label: '∠S₂₂ pred', stroke: '#d8b4fe', width: 1.2, dash: [6, 4], spanGaps: false },
-        );
+      if (hasTrue) {
+        if (visibleS.s21) {
+          series.push(
+            { label: '∠S₂₁ true', stroke: CHART_COLORS.s21, width: 1.9, spanGaps: false },
+            { label: '∠S₂₁ pred', stroke: '#f59e0b', width: 1.6, dash: [6, 4], spanGaps: false },
+          );
+        }
+        if (visibleS.s11) {
+          series.push(
+            { label: '∠S₁₁ true', stroke: CHART_COLORS.s11, width: 1.4, spanGaps: false },
+            { label: '∠S₁₁ pred', stroke: '#fb7185', width: 1.3, dash: [6, 4], spanGaps: false },
+          );
+        }
+        if (visibleS.s22) {
+          series.push(
+            { label: '∠S₂₂ true', stroke: CHART_COLORS.s22, width: 1.3, spanGaps: false },
+            { label: '∠S₂₂ pred', stroke: '#d8b4fe', width: 1.2, dash: [6, 4], spanGaps: false },
+          );
+        }
+      } else {
+        if (visibleS.s21) series.push({ label: '∠S₂₁ pred', stroke: CHART_COLORS.s21, width: 1.9, spanGaps: false });
+        if (visibleS.s11) series.push({ label: '∠S₁₁ pred', stroke: CHART_COLORS.s11, width: 1.5, spanGaps: false });
+        if (visibleS.s22) series.push({ label: '∠S₂₂ pred', stroke: CHART_COLORS.s22, width: 1.4, spanGaps: false });
       }
       return {
         width,
@@ -160,7 +174,7 @@ export const SampleComparisonCharts = memo(function SampleComparisonCharts({
         series,
       };
     },
-    [visibleS.s21, visibleS.s11, visibleS.s22],
+    [hasTrue, visibleS.s21, visibleS.s11, visibleS.s22],
   );
 
   const buildErrOptions = useCallback(
@@ -187,28 +201,41 @@ export const SampleComparisonCharts = memo(function SampleComparisonCharts({
 
   const magData = useMemo<uPlot.AlignedData>(() => {
     const cols: number[][] = [detail.f_ghz];
-    if (visibleS.s21) cols.push(detail.true.s21_db, detail.pred.s21_db);
-    if (visibleS.s11) cols.push(detail.true.s11_db, detail.pred.s11_db);
-    if (visibleS.s22) cols.push(detail.true.s22_db, detail.pred.s22_db);
+    if (hasTrue && detail.true) {
+      if (visibleS.s21) cols.push(detail.true.s21_db, detail.pred.s21_db);
+      if (visibleS.s11) cols.push(detail.true.s11_db, detail.pred.s11_db);
+      if (visibleS.s22) cols.push(detail.true.s22_db, detail.pred.s22_db);
+    } else {
+      if (visibleS.s21) cols.push(detail.pred.s21_db);
+      if (visibleS.s11) cols.push(detail.pred.s11_db);
+      if (visibleS.s22) cols.push(detail.pred.s22_db);
+    }
     return cols as uPlot.AlignedData;
-  }, [detail, visibleS]);
+  }, [detail, hasTrue, visibleS]);
 
   const phaseData = useMemo<uPlot.AlignedData>(() => {
     const cols: (number[] | (number | null)[])[] = [detail.f_ghz];
-    if (visibleS.s21) cols.push(detail.true.s21_phase_deg, detail.pred.s21_phase_deg);
-    if (visibleS.s11) cols.push(detail.true.s11_phase_deg, detail.pred.s11_phase_deg);
-    if (visibleS.s22) cols.push(detail.true.s22_phase_deg, detail.pred.s22_phase_deg);
+    if (hasTrue && detail.true) {
+      if (visibleS.s21) cols.push(detail.true.s21_phase_deg, detail.pred.s21_phase_deg);
+      if (visibleS.s11) cols.push(detail.true.s11_phase_deg, detail.pred.s11_phase_deg);
+      if (visibleS.s22) cols.push(detail.true.s22_phase_deg, detail.pred.s22_phase_deg);
+    } else {
+      if (visibleS.s21) cols.push(detail.pred.s21_phase_deg);
+      if (visibleS.s11) cols.push(detail.pred.s11_phase_deg);
+      if (visibleS.s22) cols.push(detail.pred.s22_phase_deg);
+    }
     return cols as uPlot.AlignedData;
-  }, [detail, visibleS]);
+  }, [detail, hasTrue, visibleS]);
 
   const errData = useMemo<uPlot.AlignedData>(() => {
+    if (!hasTrue || !detail.complex_error) return [[]];
     const cols: number[][] = [detail.f_ghz];
     if (visibleS.s21) cols.push(detail.complex_error.s21);
     if (visibleS.s11) cols.push(detail.complex_error.s11);
     if (visibleS.s22) cols.push(detail.complex_error.s22);
     cols.push(detail.complex_error.rms);
     return cols as uPlot.AlignedData;
-  }, [detail, visibleS]);
+  }, [detail, hasTrue, visibleS]);
 
   const drawMagOverlay = useCallback(
     (u: uPlot) => {
@@ -242,26 +269,28 @@ export const SampleComparisonCharts = memo(function SampleComparisonCharts({
 
       if (showTz && visibleS.s21) {
         for (const side of ['left', 'right'] as const) {
-          for (const tz of detail.true.transmission_zeros[side]) {
-            const isHi =
-              hoveredTz?.kind === 'true' && hoveredTz.side === side && hoveredTz.index === tz.index;
-            drawVLine(
-              tz.freq_ghz,
-              isHi ? 'rgba(56,189,248,0.85)' : 'rgba(56,189,248,0.42)',
-              [6, 3, 2, 3],
-              isHi ? 1.5 : 1,
-            );
-            const px = u.valToPos(tz.freq_ghz, 'x', true);
-            const py = u.valToPos(tz.depth_db, 'y', true);
-            if (!Number.isFinite(px) || !Number.isFinite(py)) continue;
-            if (isHi) {
-              ctx.beginPath();
-              ctx.arc(px, py, 10 * dpr, 0, Math.PI * 2);
-              ctx.strokeStyle = 'rgba(56, 189, 248, 0.9)';
-              ctx.lineWidth = 2 * dpr;
-              ctx.stroke();
+          if (hasTrue && detail.true) {
+            for (const tz of detail.true.transmission_zeros[side]) {
+              const isHi =
+                hoveredTz?.kind === 'true' && hoveredTz.side === side && hoveredTz.index === tz.index;
+              drawVLine(
+                tz.freq_ghz,
+                isHi ? 'rgba(56,189,248,0.85)' : 'rgba(56,189,248,0.42)',
+                [6, 3, 2, 3],
+                isHi ? 1.5 : 1,
+              );
+              const px = u.valToPos(tz.freq_ghz, 'x', true);
+              const py = u.valToPos(tz.depth_db, 'y', true);
+              if (!Number.isFinite(px) || !Number.isFinite(py)) continue;
+              if (isHi) {
+                ctx.beginPath();
+                ctx.arc(px, py, 10 * dpr, 0, Math.PI * 2);
+                ctx.strokeStyle = 'rgba(56, 189, 248, 0.9)';
+                ctx.lineWidth = 2 * dpr;
+                ctx.stroke();
+              }
+              drawCircle(ctx, px, py, (isHi ? 6 : 4.6) * dpr, '#38bdf8', '#070d19', 1.4 * dpr);
             }
-            drawCircle(ctx, px, py, (isHi ? 6 : 4.6) * dpr, '#38bdf8', '#070d19', 1.4 * dpr);
           }
 
           for (const tz of detail.pred.transmission_zeros[side]) {
@@ -290,7 +319,7 @@ export const SampleComparisonCharts = memo(function SampleComparisonCharts({
       ctx.setLineDash([]);
       ctx.restore();
     },
-    [detail, showTz, visibleS.s21, hoveredTz],
+    [detail, hasTrue, showTz, visibleS.s21, hoveredTz],
   );
 
   const drawPhaseOverlay = useCallback(
@@ -319,21 +348,23 @@ export const SampleComparisonCharts = memo(function SampleComparisonCharts({
 
       if (showTz && visibleS.s21) {
         for (const side of ['left', 'right'] as const) {
-          for (const tz of detail.true.transmission_zeros[side]) {
-            const isHi =
-              hoveredTz?.kind === 'true' && hoveredTz.side === side && hoveredTz.index === tz.index;
-            drawVLine(
-              tz.freq_ghz,
-              isHi ? 'rgba(56,189,248,0.85)' : 'rgba(56,189,248,0.38)',
-              [6, 3, 2, 3],
-              isHi ? 1.5 : 1,
-            );
-            const phaseVal = detail.true.s21_phase_deg[tz.index];
-            if (typeof phaseVal === 'number' && Number.isFinite(phaseVal)) {
-              const px = u.valToPos(tz.freq_ghz, 'x', true);
-              const py = u.valToPos(phaseVal, 'y', true);
-              if (Number.isFinite(px) && Number.isFinite(py)) {
-                drawCircle(ctx, px, py, (isHi ? 5.5 : 4) * dpr, '#38bdf8', '#070d19', 1.3 * dpr);
+          if (hasTrue && detail.true) {
+            for (const tz of detail.true.transmission_zeros[side]) {
+              const isHi =
+                hoveredTz?.kind === 'true' && hoveredTz.side === side && hoveredTz.index === tz.index;
+              drawVLine(
+                tz.freq_ghz,
+                isHi ? 'rgba(56,189,248,0.85)' : 'rgba(56,189,248,0.38)',
+                [6, 3, 2, 3],
+                isHi ? 1.5 : 1,
+              );
+              const phaseVal = detail.true.s21_phase_deg[tz.index];
+              if (typeof phaseVal === 'number' && Number.isFinite(phaseVal)) {
+                const px = u.valToPos(tz.freq_ghz, 'x', true);
+                const py = u.valToPos(phaseVal, 'y', true);
+                if (Number.isFinite(px) && Number.isFinite(py)) {
+                  drawCircle(ctx, px, py, (isHi ? 5.5 : 4) * dpr, '#38bdf8', '#070d19', 1.3 * dpr);
+                }
               }
             }
           }
@@ -362,7 +393,7 @@ export const SampleComparisonCharts = memo(function SampleComparisonCharts({
       ctx.setLineDash([]);
       ctx.restore();
     },
-    [detail, showTz, visibleS.s21, hoveredTz],
+    [detail, hasTrue, showTz, visibleS.s21, hoveredTz],
   );
 
   const handleTzZoomToggle = useCallback(
@@ -403,14 +434,16 @@ export const SampleComparisonCharts = memo(function SampleComparisonCharts({
             best = { kind: 'pred', side, index: tz.index, freq_ghz: tz.freq_ghz };
           }
         }
-        for (const tz of detail.true.transmission_zeros[side]) {
-          const px = u.valToPos(tz.freq_ghz, 'x', false);
-          const py = u.valToPos(tz.depth_db, 'y', false);
-          if (!Number.isFinite(px) || !Number.isFinite(py)) continue;
-          const dist = Math.hypot(cx - px, cy - py);
-          if (dist <= bestDist) {
-            bestDist = dist;
-            best = { kind: 'true', side, index: tz.index, freq_ghz: tz.freq_ghz };
+        if (hasTrue && detail.true) {
+          for (const tz of detail.true.transmission_zeros[side]) {
+            const px = u.valToPos(tz.freq_ghz, 'x', false);
+            const py = u.valToPos(tz.depth_db, 'y', false);
+            if (!Number.isFinite(px) || !Number.isFinite(py)) continue;
+            const dist = Math.hypot(cx - px, cy - py);
+            if (dist <= bestDist) {
+              bestDist = dist;
+              best = { kind: 'true', side, index: tz.index, freq_ghz: tz.freq_ghz };
+            }
           }
         }
       }
@@ -420,7 +453,7 @@ export const SampleComparisonCharts = memo(function SampleComparisonCharts({
         handleTzZoomToggle(best.freq_ghz);
       }
     },
-    [detail, showTz, visibleS.s21, handleTzZoomToggle],
+    [detail, hasTrue, showTz, visibleS.s21, handleTzZoomToggle],
   );
 
   const renderTzSide = (
@@ -433,41 +466,43 @@ export const SampleComparisonCharts = memo(function SampleComparisonCharts({
       <div className="tz-section-title">
         <span>{title}</span>
         <span className="mono">
-          {trueList.length} / {predList.length}
+          {hasTrue ? `${trueList.length} / ${predList.length}` : `${predList.length}`}
         </span>
       </div>
       <div className="stack" style={{ gap: 6 }}>
-        <div className="card" style={{ padding: '7px 9px', borderRadius: 8 }}>
-          <div className="muted" style={{ fontSize: 10.5, marginBottom: 4 }}>
-            Целевой (EM)
-          </div>
-          {!trueList.length ? (
-            <div className="muted" style={{ fontSize: 11 }}>
-              — нет —
+        {hasTrue ? (
+          <div className="card" style={{ padding: '7px 9px', borderRadius: 8 }}>
+            <div className="muted" style={{ fontSize: 10.5, marginBottom: 4 }}>
+              Целевой (EM)
             </div>
-          ) : (
-            trueList.map((tz, i) => {
-              const isHi =
-                hoveredTz?.kind === 'true' && hoveredTz.side === side && hoveredTz.index === tz.index;
-              return (
-                <button
-                  key={`t-${tz.index}`}
-                  type="button"
-                  className={`cmp-tz-row mono${isHi ? ' is-active' : ''}`}
-                  onMouseEnter={() => setHoveredTz({ kind: 'true', side, index: tz.index })}
-                  onMouseLeave={() => setHoveredTz(null)}
-                  onClick={() => handleTzZoomToggle(tz.freq_ghz)}
-                  title="Клик — приблизить ±15 МГц вокруг TZ"
-                >
-                  <span style={{ color: '#38bdf8' }}>
-                    ● T{i + 1}: {tz.freq_ghz.toFixed(4)} ГГц
-                  </span>
-                  <span>{tz.depth_db.toFixed(1)} дБ</span>
-                </button>
-              );
-            })
-          )}
-        </div>
+            {!trueList.length ? (
+              <div className="muted" style={{ fontSize: 11 }}>
+                — нет —
+              </div>
+            ) : (
+              trueList.map((tz, i) => {
+                const isHi =
+                  hoveredTz?.kind === 'true' && hoveredTz.side === side && hoveredTz.index === tz.index;
+                return (
+                  <button
+                    key={`t-${tz.index}`}
+                    type="button"
+                    className={`cmp-tz-row mono${isHi ? ' is-active' : ''}`}
+                    onMouseEnter={() => setHoveredTz({ kind: 'true', side, index: tz.index })}
+                    onMouseLeave={() => setHoveredTz(null)}
+                    onClick={() => handleTzZoomToggle(tz.freq_ghz)}
+                    title="Клик — приблизить ±15 МГц вокруг TZ"
+                  >
+                    <span style={{ color: '#38bdf8' }}>
+                      ● T{i + 1}: {tz.freq_ghz.toFixed(4)} ГГц
+                    </span>
+                    <span>{tz.depth_db.toFixed(1)} дБ</span>
+                  </button>
+                );
+              })
+            )}
+          </div>
+        ) : null}
 
         <div className="card" style={{ padding: '7px 9px', borderRadius: 8 }}>
           <div className="muted" style={{ fontSize: 10.5, marginBottom: 4 }}>
@@ -479,7 +514,7 @@ export const SampleComparisonCharts = memo(function SampleComparisonCharts({
             </div>
           ) : (
             predList.map((tz, i) => {
-              const diffMhz = findNearestTzDiffMhz(tz, trueList);
+              const diffMhz = hasTrue ? findNearestTzDiffMhz(tz, trueList) : null;
               const isHi =
                 hoveredTz?.kind === 'pred' && hoveredTz.side === side && hoveredTz.index === tz.index;
               return (
@@ -493,7 +528,7 @@ export const SampleComparisonCharts = memo(function SampleComparisonCharts({
                   title="Клик — приблизить ±15 МГц вокруг TZ"
                 >
                   <span style={{ color: '#f59e0b' }}>
-                    ◆ P{i + 1}: {tz.freq_ghz.toFixed(4)}
+                    ◆ P{i + 1}: {tz.freq_ghz.toFixed(4)} ГГц
                   </span>
                   <span>
                     {tz.depth_db.toFixed(1)} дБ
@@ -508,14 +543,23 @@ export const SampleComparisonCharts = memo(function SampleComparisonCharts({
     </div>
   );
 
-  const overlayKey = `${detail.model_id}-${detail.sample_id}-${showTz}-${visibleS.s21}-${hoveredTz?.kind ?? ''}-${hoveredTz?.side ?? ''}-${hoveredTz?.index ?? ''}`;
+  const trueLeft = detail.true?.transmission_zeros.left ?? [];
+  const trueRight = detail.true?.transmission_zeros.right ?? [];
+  const predLeft = detail.pred.transmission_zeros.left;
+  const predRight = detail.pred.transmission_zeros.right;
+
+  const overlayKey = `${detail.model_id}-${detail.sample_id}-${hasTrue}-${showTz}-${visibleS.s21}-${hoveredTz?.kind ?? ''}-${hoveredTz?.side ?? ''}-${hoveredTz?.index ?? ''}`;
 
   return (
     <div className="charts-with-tz">
       <div className="stack" style={{ gap: 10 }}>
         <div className="plot-card">
           <div className="plot-card-header">
-            <span className="plot-card-title">АЧХ |S| (дБ) — Целевой (сплошная) vs Предсказанный (пунктир)</span>
+            <span className="plot-card-title">
+              {hasTrue
+                ? 'АЧХ |S| (дБ) — Целевой (сплошная) vs Предсказанный (пунктир)'
+                : 'АЧХ |S| (дБ) — Прогноз модели'}
+            </span>
           </div>
           <UPlotChart
             structureKey={`cmp-mag-${structureKey}`}
@@ -534,7 +578,9 @@ export const SampleComparisonCharts = memo(function SampleComparisonCharts({
 
         <div className="plot-card">
           <div className="plot-card-header">
-            <span className="plot-card-title">ФЧХ ∠S (°) — Целевой vs Предсказанный</span>
+            <span className="plot-card-title">
+              {hasTrue ? 'ФЧХ ∠S (°) — Целевой vs Предсказанный' : 'ФЧХ ∠S (°) — Прогноз модели'}
+            </span>
           </div>
           <UPlotChart
             structureKey={`cmp-phase-${structureKey}`}
@@ -550,36 +596,43 @@ export const SampleComparisonCharts = memo(function SampleComparisonCharts({
           />
         </div>
 
-        <div className="plot-card">
-          <div className="plot-card-header">
-            <span className="plot-card-title">Линейная комплексная ошибка |S_pred(f) − S_true(f)|</span>
+        {hasTrue && detail.complex_error ? (
+          <div className="plot-card">
+            <div className="plot-card-header">
+              <span className="plot-card-title">Линейная комплексная ошибка |S_pred(f) − S_true(f)|</span>
+            </div>
+            <UPlotChart
+              structureKey={`cmp-err-${structureKey}`}
+              buildOptions={buildErrOptions}
+              data={errData}
+              height={220}
+              xRange={xRange}
+              resetScalesOnDataChange
+              onUserZoom={onUserZoom}
+              onResetZoom={onResetZoom}
+            />
           </div>
-          <UPlotChart
-            structureKey={`cmp-err-${structureKey}`}
-            buildOptions={buildErrOptions}
-            data={errData}
-            height={220}
-            xRange={xRange}
-            resetScalesOnDataChange
-            onUserZoom={onUserZoom}
-            onResetZoom={onResetZoom}
-          />
-        </div>
+        ) : null}
       </div>
 
       <aside className="tz-panel">
         <div className="row-wrap" style={{ justifyContent: 'space-between' }}>
-          <div style={{ fontSize: 13.5, fontWeight: 650 }}>Нули передачи (True / Pred)</div>
+          <div style={{ fontSize: 13.5, fontWeight: 650 }}>
+            {hasTrue ? 'Нули передачи (True / Pred)' : 'Нули передачи (прогноз)'}
+          </div>
           <Badge className="mono">
-            {detail.true.transmission_zeros.left.length + detail.true.transmission_zeros.right.length} /{' '}
-            {detail.pred.transmission_zeros.left.length + detail.pred.transmission_zeros.right.length}
+            {hasTrue
+              ? `${trueLeft.length + trueRight.length} / ${predLeft.length + predRight.length}`
+              : `${predLeft.length + predRight.length}`}
           </Badge>
         </div>
         <div className="muted" style={{ fontSize: 11.5 }}>
-          Голубой круг (●) — целевой EM; янтарный ромб (◆) — предсказание модели. Клик приближает ±15 МГц.
+          {hasTrue
+            ? 'Голубой круг (●) — целевой EM; янтарный ромб (◆) — предсказание модели. Клик приближает ±15 МГц.'
+            : 'Янтарный ромб (◆) — нули передачи прогноза модели. Клик приближает ±15 МГц.'}
         </div>
-        {renderTzSide('left', 'Левый склон', detail.true.transmission_zeros.left, detail.pred.transmission_zeros.left)}
-        {renderTzSide('right', 'Правый склон', detail.true.transmission_zeros.right, detail.pred.transmission_zeros.right)}
+        {renderTzSide('left', 'Левый склон', trueLeft, predLeft)}
+        {renderTzSide('right', 'Правый склон', trueRight, predRight)}
       </aside>
     </div>
   );

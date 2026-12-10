@@ -51,7 +51,7 @@ export function SimulatorToolbar({ models, isReloading, onReloadModels }: Simula
   };
 
   return (
-    <div className="row-wrap" style={{ gap: 8 }}>
+    <div className="sim-model-toolbar">
       <span className="muted" style={{ fontSize: 12 }}>
         Модель:
       </span>
@@ -72,7 +72,7 @@ export function SimulatorToolbar({ models, isReloading, onReloadModels }: Simula
       </button>
 
       <span className="muted" style={{ fontSize: 12 }}>
-        Сравнить:
+        Сравнить с:
       </span>
       <div className="row-wrap" style={{ gap: 4 }}>
         <button

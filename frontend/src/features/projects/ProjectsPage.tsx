@@ -3,7 +3,6 @@ import { Link } from 'react-router';
 
 import { useDeleteFilter, useFilters } from '@/api/queries';
 import { AppHeader } from '@/components/layout/AppHeader';
-import { Badge } from '@/components/ui/Badge';
 import { useLoadingToast } from '@/hooks/useLoadingToast';
 import { useToastStore } from '@/store/toastStore';
 
@@ -42,7 +41,7 @@ export default function ProjectsPage() {
       <div className="container">
         <AppHeader
           title="Система суррогатных моделей СВЧ-фильтров"
-          subtitle="Реестр проектов волноводных фильтров, параметрическая 3D-геометрия и библиотеки нейромоделей"
+          subtitle="Проекты волноводных фильтров, параметрическая 3D-геометрия и обученные суррогатные модели"
           rightSlot={
             <button
               type="button"
@@ -65,25 +64,28 @@ export default function ProjectsPage() {
         ) : (
           <section className="projects-grid" aria-label="Проекты СВЧ-фильтров">
             {filters.map((f) => {
-              const crossText =
-                f.topology.cross_couplings.length > 0
-                  ? f.topology.cross_couplings.map(([a, b]) => `${a}–${b}`).join(', ')
-                  : 'нет';
               const isConfirming = confirmDeleteId === f.filter_id;
+              const modelsMeta =
+                f.models_count > 0
+                  ? f.best_r2 !== null && f.best_r2 !== undefined
+                    ? `${f.models_count} мод. · R² ${f.best_r2.toFixed(4)}`
+                    : `${f.models_count} мод.`
+                  : 'Нет моделей';
 
               return (
                 <article key={f.filter_id} className="card project-card">
                   <div className="project-card-head">
-                    <div>
-                      <div className="row-wrap" style={{ gap: 6, marginBottom: 4 }}>
-                        <Badge className={f.is_builtin ? 'badge-go' : ''}>
-                          {f.is_builtin ? 'Кейс 01 · базовый' : 'Пользовательский'}
-                        </Badge>
-                        <Badge className="mono">{f.filter_id}</Badge>
-                      </div>
+                    <div className="project-card-title-block">
                       <h2 className="project-card-title">{f.name}</h2>
-                      {f.description ? <p className="project-card-desc">{f.description}</p> : null}
+                      {f.description ? (
+                        <p className="project-card-desc" title={f.description}>
+                          {f.description}
+                        </p>
+                      ) : null}
                     </div>
+                    <span className={`project-status-meta mono${f.models_count === 0 ? ' is-empty' : ''}`}>
+                      {modelsMeta}
+                    </span>
                   </div>
 
                   <div className="project-schematic-wrap">
@@ -94,36 +96,24 @@ export default function ProjectsPage() {
                     />
                   </div>
 
-                  <div className="project-specs-grid">
-                    <div className="project-spec-cell">
-                      <span className="project-spec-label">Резонаторы</span>
-                      <span className="project-spec-value mono">{f.topology.n_cavities} (U-тип)</span>
+                  <dl className="project-specs-strip">
+                    <div className="project-spec-item">
+                      <dt className="project-spec-label">Резонаторы</dt>
+                      <dd className="project-spec-value mono">{f.topology.n_cavities}</dd>
                     </div>
-                    <div className="project-spec-cell">
-                      <span className="project-spec-label">Полоса / f₀</span>
-                      <span className="project-spec-value mono">
-                        {f.target_freq_ghz.toFixed(2)} ГГц · {f.bandwidth_mhz.toFixed(0)} МГц
-                      </span>
+                    <div className="project-spec-item">
+                      <dt className="project-spec-label">Частота f₀</dt>
+                      <dd className="project-spec-value mono">{f.target_freq_ghz.toFixed(2)} ГГц</dd>
                     </div>
-                    <div className="project-spec-cell">
-                      <span className="project-spec-label">Параметры</span>
-                      <span className="project-spec-value mono">{f.n_parameters}</span>
+                    <div className="project-spec-item">
+                      <dt className="project-spec-label">Полоса Δf</dt>
+                      <dd className="project-spec-value mono">{f.bandwidth_mhz.toFixed(0)} МГц</dd>
                     </div>
-                    <div className="project-spec-cell">
-                      <span className="project-spec-label">Модели · R²</span>
-                      <span className="project-spec-value mono">
-                        {f.models_count}
-                        {f.best_r2 !== null && f.best_r2 !== undefined
-                          ? ` · ${f.best_r2.toFixed(4)}`
-                          : ''}
-                      </span>
+                    <div className="project-spec-item">
+                      <dt className="project-spec-label">Параметры</dt>
+                      <dd className="project-spec-value mono">{f.n_parameters}</dd>
                     </div>
-                  </div>
-
-                  <div className="muted" style={{ fontSize: 12 }}>
-                    Перекрёстные связи: <span className="mono">{crossText}</span>
-                    {f.engineering_notes ? ` · ${f.engineering_notes}` : ''}
-                  </div>
+                  </dl>
 
                   <div className="project-card-footer">
                     <div className="row-wrap" style={{ gap: 8 }}>
@@ -131,13 +121,13 @@ export default function ProjectsPage() {
                         to={`/filters/${encodeURIComponent(f.filter_id)}`}
                         className="btn btn-primary btn-sm"
                       >
-                        Открыть 3D-симулятор →
+                        Открыть симулятор →
                       </Link>
                       <Link
                         to={`/filters/${encodeURIComponent(f.filter_id)}/results`}
                         className="btn btn-sm"
                       >
-                        Результаты и модели
+                        Результаты
                       </Link>
                     </div>
 
@@ -168,7 +158,7 @@ export default function ProjectsPage() {
                           title="Удалить проект"
                           onClick={() => setConfirmDeleteId(f.filter_id)}
                         >
-                          🗑 Удалить
+                          Удалить
                         </button>
                       )
                     ) : null}

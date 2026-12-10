@@ -4,6 +4,7 @@ import type { ParameterGroup, ParameterMeta } from '@/api/types';
 import { deltaCssClass, formatDeltaUm } from '@/domain/formatting';
 import { useSimulatorStore } from '@/store/simulatorStore';
 
+import { ExportParamsButton } from '../ExportParamsButton';
 import { ParameterNumberInput } from '../ParameterNumberInput';
 import { DesktopWindow } from './DesktopWindow';
 
@@ -238,6 +239,7 @@ export const FullscreenAllParamsWindow = memo(function FullscreenAllParamsWindow
             >
               Случайный
             </button>
+            <ExportParamsButton align="right" />
           </div>
         </div>
 

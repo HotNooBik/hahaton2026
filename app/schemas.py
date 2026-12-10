@@ -122,6 +122,26 @@ class EvaluateFoldRequest(BaseModel):
     )
 
 
+class ExportParamsRequest(BaseModel):
+    params: dict[str, float] = Field(
+        ...,
+        description="Словарь именованных геометрических параметров в мм.",
+    )
+    format: Literal["csv", "npz", "dataset_npz", "json", "zip"] = Field(
+        default="csv",
+        description="Формат экспорта параметров (или обучающего .npz вместе с предсказанными S-параметрами).",
+    )
+    model_id: str | None = Field(
+        default=None,
+        description="Необязательный ID модели для расчёта S-параметров (используется при format='dataset_npz').",
+    )
+    sample_id: str | None = Field(
+        default=None,
+        max_length=80,
+        description="Необязательный идентификатор образца (sample_id).",
+    )
+
+
 class TransmissionZeroPoint(BaseModel):
     freq_ghz: float
     depth_db: float

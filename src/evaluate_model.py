@@ -311,6 +311,7 @@ def compute_eval_diagnostics(
     diag = {
         "model_id": model.model_id,
         "split": split_label,
+        "has_ground_truth": True,
         "n_samples": int(n_samples),
         "val_r2": val_r2,
         "val_magnitude_mae": val_mae,
@@ -330,6 +331,141 @@ def compute_eval_diagnostics(
             "high_target_db_diff": high_db_sorted,
             "tz_mismatch": tz_sorted,
         },
+        "samples": sample_rows,
+    }
+    return diag, S_pred.astype(np.complex64)
+
+
+def compute_prediction_only_diagnostics(
+    model: BaseSurrogateModel,
+    X_val: np.ndarray,
+    f_hz: np.ndarray,
+    val_filenames: list[str] | np.ndarray,
+    *,
+    split_label: str,
+    bench_runs: int = 10,
+    target_f0_hz: float = TARGET_F0_HZ,
+    check_bounds: bool = False,
+    existing_benchmarks: dict | None = None,
+    progress_cb: Callable[[int, int], None] | None = None,
+) -> tuple[dict, np.ndarray]:
+    """Инференс и физическая диагностика на фолде без эталонных S-параметров (например closed_test)."""
+    n_samples = len(X_val)
+    if n_samples == 0 or len(val_filenames) != n_samples:
+        raise ValueError("Размеры X_val и val_filenames должны совпадать и быть > 0.")
+
+    f_hz_arr = np.asarray(f_hz, dtype=np.float64)
+    X_arr = np.asarray(X_val, dtype=np.float64)
+
+    _ = _predict_chunk(model, X_arr[: min(2, n_samples)], f_hz_arr, check_bounds=check_bounds)
+    _sync_if_cuda(model.device)
+
+    preds_list: list[np.ndarray] = []
+    t_inf0 = time.perf_counter()
+    done = 0
+    for start in range(0, n_samples, 250):
+        chunk = X_arr[start : start + 250]
+        preds_list.append(_predict_chunk(model, chunk, f_hz_arr, check_bounds=check_bounds))
+        done += len(chunk)
+        if progress_cb is not None:
+            progress_cb(done, n_samples)
+    _sync_if_cuda(model.device)
+    batch_all_ms = (time.perf_counter() - t_inf0) * 1000.0
+    S_pred = np.concatenate(preds_list, axis=0)
+
+    if not np.isfinite(S_pred).all():
+        raise ValueError("В прогнозе S-параметров обнаружены NaN или Inf.")
+    reciprocity_diff = float(np.max(np.abs(S_pred[:, :, 0, 1] - S_pred[:, :, 1, 0])))
+
+    benchmarks = dict(existing_benchmarks) if existing_benchmarks else {}
+    if bench_runs > 0:
+        x_one = X_arr[:1]
+        for _ in range(min(5, bench_runs)):
+            _ = _predict_chunk(model, x_one, f_hz_arr, check_bounds=check_bounds)
+        _sync_if_cuda(model.device)
+        t_b1 = time.perf_counter()
+        for _ in range(bench_runs):
+            _ = _predict_chunk(model, x_one, f_hz_arr, check_bounds=check_bounds)
+        _sync_if_cuda(model.device)
+        batch1_ms = ((time.perf_counter() - t_b1) / bench_runs) * 1000.0
+
+        hw_now = collect_hardware_info()
+        bench_key = f"{hw_now['hostname']}_{model.device}"
+        benchmarks[bench_key] = {
+            "device": model.device,
+            "hostname": hw_now["hostname"],
+            "gpu_name": hw_now["gpu_name"],
+            "cpu_model": hw_now["cpu_model"],
+            "batch1_ms": round(batch1_ms, 4),
+            "batch1000_ms": round(batch_all_ms, 3),
+            "speedup_vs_5min_em_batch1": round((300.0 * 1000.0) / batch1_ms, 1),
+        }
+
+    s11_p, s21_p, s22_p = S_pred[:, :, 0, 0], S_pred[:, :, 1, 0], S_pred[:, :, 1, 1]
+    frob2 = np.abs(s11_p) ** 2 + 2.0 * np.abs(s21_p) ** 2 + np.abs(s22_p) ** 2
+    det = s11_p * s22_p - s21_p * s21_p
+    disc = np.maximum(frob2 * frob2 - 4.0 * (np.abs(det) ** 2), 0.0)
+    per_sample_smax = np.max(np.sqrt(0.5 * (frob2 + np.sqrt(disc))), axis=1)
+
+    f0_idx = int(np.argmin(np.abs(f_hz_arr - target_f0_hz)))
+    sample_rows = []
+    for i in range(n_samples):
+        s21_p_db = to_db_clipped(S_pred[i, :, 1, 0])
+        tz_p = extract_transmission_zeros(f_hz_arr, s21_p_db)
+        smax_i = float(per_sample_smax[i])
+        n_left = len(tz_p["left"])
+        n_right = len(tz_p["right"])
+        sample_rows.append(
+            {
+                "sample_id": i,
+                "dataset_idx": i,
+                "filename": str(val_filenames[i]),
+                "sse": None,
+                "mae_mag": None,
+                "target_freq_db_diff": None,
+                "passband_max_db_diff": None,
+                "tz_count_diff": None,
+                "tz_mismatch_mhz": None,
+                "tz_depth_diff_db": None,
+                "s21_f0_db": round(float(s21_p_db[f0_idx]), 3),
+                "max_sigma_max": round(smax_i, 6),
+                "is_passive": bool(smax_i <= 1.005),
+                "tz_left_count": n_left,
+                "tz_right_count": n_right,
+                "tz_total_count": n_left + n_right,
+                "tz_true": None,
+                "tz_pred": tz_p,
+            }
+        )
+
+    max_smax_all = float(np.max(per_sample_smax))
+    n_over = int(np.sum(per_sample_smax > 1.005))
+    physics_checks = {
+        "nan_inf_count": 0,
+        "max_reciprocity_diff": reciprocity_diff,
+        "max_sigma_max_pred": round(max_smax_all, 6),
+        "n_over_1_005": n_over,
+        "passivity_rate": round(float(np.mean(per_sample_smax <= 1.005)), 4),
+    }
+
+    diag = {
+        "model_id": model.model_id,
+        "split": split_label,
+        "has_ground_truth": False,
+        "n_samples": int(n_samples),
+        "val_r2": None,
+        "val_magnitude_mae": None,
+        "verdict": {
+            "status": "PREDICTED",
+            "reason": (
+                f"Прогноз выполнен для {n_samples} примеров (без эталонных S; "
+                f"max σ_max = {max_smax_all:.5f}, >1.005: {n_over})."
+            ),
+        },
+        "physics_checks": physics_checks,
+        "inference_benchmarks": benchmarks,
+        "histograms": {},
+        "top_lists": {},
         "samples": sample_rows,
     }
     return diag, S_pred.astype(np.complex64)

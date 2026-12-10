@@ -1,19 +1,34 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router';
 
+import { api } from '@/api/endpoints';
 import { useEvalSampleDetail, useInfiniteEvalSamples } from '@/api/queries';
-import type { EvalSampleSortBy, FoldSummary, Histogram, ParameterMeta, SortDir } from '@/api/types';
+import type {
+  ErrorHistogramSet,
+  EvalJobStatus,
+  EvalSampleSortBy,
+  FoldSummary,
+  ParameterMeta,
+  SortDir,
+} from '@/api/types';
 import { Badge } from '@/components/ui/Badge';
 import { SParamToggleBar } from '@/components/ui/SParamToggleBar';
 import { deltaCssClass, formatDeltaUm } from '@/domain/formatting';
 import type { SParamKey, VisibleSParams, ZoomMode } from '@/domain/sparamMetrics';
 import { useLoadingToast } from '@/hooks/useLoadingToast';
+import { useToastStore } from '@/store/toastStore';
 
 import { SampleComparisonCharts } from './SampleComparisonCharts';
 
 interface SampleExplorerProps {
   filterId: string;
+  folds: FoldSummary[];
   activeFold: FoldSummary | null;
+  onSelectFold: (foldId: string) => void;
+  onDeleteFold: (fold: FoldSummary) => void;
+  isDeletingFold: boolean;
+  runningJob: EvalJobStatus | null;
+  jobPct: number;
   selectedModelId: string | null;
   modelsCount: number;
   isModelEvaluatedOnFold: boolean;
@@ -23,7 +38,7 @@ interface SampleExplorerProps {
   onOpenCreateFold: () => void;
   paramMetas: ParameterMeta[];
   fGhz: number[];
-  onHistogramsChange: (histograms: { sse: Histogram; mae_mag: Histogram } | null) => void;
+  onHistogramsChange: (histograms: ErrorHistogramSet | null) => void;
 }
 
 interface FilterDraft {
@@ -79,11 +94,33 @@ const DEFAULT_SORT_DIR: Record<EvalSampleSortBy, SortDir> = {
   tz_count_diff: 'desc',
   sample_id: 'asc',
   filename: 'asc',
+  s21_f0_db: 'asc',
+  max_sigma_max: 'desc',
+  tz_total_count: 'desc',
 };
+
+const GT_ONLY_SORTS = new Set<EvalSampleSortBy>([
+  'sse',
+  'mae_mag',
+  'target_freq_db_diff',
+  'passband_max_db_diff',
+  'tz_mismatch_mhz',
+  'tz_count_diff',
+]);
 
 function FilterFunnelIcon() {
   return (
-    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <svg
+      width="15"
+      height="15"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
       <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3" />
     </svg>
   );
@@ -111,7 +148,13 @@ function toAppliedFilters(draft: FilterDraft): AppliedFilters {
 
 export function SampleExplorer({
   filterId,
+  folds,
   activeFold,
+  onSelectFold,
+  onDeleteFold,
+  isDeletingFold,
+  runningJob,
+  jobPct,
   selectedModelId,
   modelsCount,
   isModelEvaluatedOnFold,
@@ -124,9 +167,13 @@ export function SampleExplorer({
   onHistogramsChange,
 }: SampleExplorerProps) {
   const activeFoldId = activeFold?.fold_id ?? '';
+  const hasGroundTruth = activeFold?.has_ground_truth !== false;
+
   const [sortBy, setSortBy] = useState<EvalSampleSortBy>('sse');
   const [sortDir, setSortDir] = useState<SortDir>('asc');
   const [showFilters, setShowFilters] = useState(false);
+  const [confirmDeleteFoldId, setConfirmDeleteFoldId] = useState<string | null>(null);
+  const [isExportingResults, setIsExportingResults] = useState(false);
 
   const [draft, setDraft] = useState<FilterDraft>(EMPTY_DRAFT);
   const [applied, setApplied] = useState<AppliedFilters>(EMPTY_APPLIED);
@@ -150,6 +197,11 @@ export function SampleExplorer({
     return () => window.clearTimeout(timer);
   }, [draft]);
 
+  const effectiveSortBy: EvalSampleSortBy =
+    !hasGroundTruth && GT_ONLY_SORTS.has(sortBy) ? 'sample_id' : sortBy;
+  const effectiveSortDir: SortDir =
+    !hasGroundTruth && GT_ONLY_SORTS.has(sortBy) ? 'asc' : sortDir;
+
   const canQuerySamples = Boolean(activeFold && selectedModelId && isModelEvaluatedOnFold);
 
   const samplesInfiniteQuery = useInfiniteEvalSamples(
@@ -160,23 +212,23 @@ export function SampleExplorer({
       category: 'all',
       limit: 50,
       q: applied.q,
-      sortBy,
-      sortDir,
-      sseMin: applied.sseMin,
-      sseMax: applied.sseMax,
-      maeMin: applied.maeMin,
-      maeMax: applied.maeMax,
-      targetDbMin: applied.targetDbMin,
-      tzMismatchMin: applied.tzMismatchMin,
-      tzCountDiffOnly: applied.tzCountDiffOnly,
+      sortBy: effectiveSortBy,
+      sortDir: effectiveSortDir,
+      sseMin: hasGroundTruth ? applied.sseMin : null,
+      sseMax: hasGroundTruth ? applied.sseMax : null,
+      maeMin: hasGroundTruth ? applied.maeMin : null,
+      maeMax: hasGroundTruth ? applied.maeMax : null,
+      targetDbMin: hasGroundTruth ? applied.targetDbMin : null,
+      tzMismatchMin: hasGroundTruth ? applied.tzMismatchMin : null,
+      tzCountDiffOnly: hasGroundTruth ? applied.tzCountDiffOnly : false,
     },
     canQuerySamples,
   );
 
   const firstPage = samplesInfiniteQuery.data?.pages[0];
   const rawHist = firstPage?.histograms;
-  const firstPageHistograms = useMemo(
-    () => (rawHist && rawHist.sse && rawHist.mae_mag ? { sse: rawHist.sse, mae_mag: rawHist.mae_mag } : null),
+  const firstPageHistograms = useMemo<ErrorHistogramSet | null>(
+    () => (rawHist && Object.keys(rawHist).length > 0 ? rawHist : null),
     [rawHist],
   );
 
@@ -254,7 +306,7 @@ export function SampleExplorer({
     'results-sample-detail',
     detailQuery.isFetching,
     'Загрузка графиков примера…',
-    selectedSampleId !== null ? `val_id=${selectedSampleId}` : undefined,
+    selectedSampleId !== null ? `id=${selectedSampleId}` : undefined,
   );
 
   const baseMap = useMemo(() => {
@@ -275,6 +327,7 @@ export function SampleExplorer({
   }, [detail, filterId, selectedModelId]);
 
   const activeFilterCount = useMemo(() => {
+    if (!hasGroundTruth) return 0;
     let count = 0;
     if (draft.sseMin.trim()) count++;
     if (draft.sseMax.trim()) count++;
@@ -284,7 +337,7 @@ export function SampleExplorer({
     if (draft.tzMismatchMin.trim()) count++;
     if (draft.tzCountDiffOnly) count++;
     return count;
-  }, [draft]);
+  }, [draft, hasGroundTruth]);
 
   const hasAnyFilterOrSearch = activeFilterCount > 0 || draft.q.trim() !== '';
 
@@ -294,7 +347,7 @@ export function SampleExplorer({
   };
 
   const handleColumnSort = (col: EvalSampleSortBy) => {
-    if (sortBy === col) {
+    if (effectiveSortBy === col) {
       setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
     } else {
       setSortBy(col);
@@ -303,8 +356,8 @@ export function SampleExplorer({
   };
 
   const renderSortIcon = (col: EvalSampleSortBy) => {
-    if (sortBy !== col) return null;
-    return <span className="sort-indicator">{sortDir === 'asc' ? '▲' : '▼'}</span>;
+    if (effectiveSortBy !== col) return null;
+    return <span className="sort-indicator">{effectiveSortDir === 'asc' ? '▲' : '▼'}</span>;
   };
 
   const toggleS = (key: SParamKey) => {
@@ -316,18 +369,212 @@ export function SampleExplorer({
     });
   };
 
+  const handleExportResults = async () => {
+    if (!activeFold || !selectedModelId || !isModelEvaluatedOnFold || isExportingResults) return;
+    setIsExportingResults(true);
+    const toast = useToastStore.getState();
+    toast.upsertLoading(
+      'results-export-fold',
+      'Формирование архива результатов по кейсу…',
+      `${activeFold.name} · ${selectedModelId}`,
+      120,
+    );
+    try {
+      const { blob, filename } = await api.exportFoldResults(filterId, activeFold.fold_id, selectedModelId);
+      const downloadName = filename ?? `${filterId}_${activeFold.fold_id}_${selectedModelId}_predictions.zip`;
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = downloadName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      useToastStore.getState().notify('success', 'Результаты предсказаний выгружены', downloadName, 2800);
+    } catch (err) {
+      useToastStore
+        .getState()
+        .notify('error', 'Ошибка выгрузки результатов', err instanceof Error ? err.message : undefined);
+    } finally {
+      useToastStore.getState().clearLoading('results-export-fold');
+      setIsExportingResults(false);
+    }
+  };
+
+  const isConfirmingDelete = Boolean(activeFold && !activeFold.is_builtin && confirmDeleteFoldId === activeFold.fold_id);
+
+  const foldToolbar = (
+    <div className="explorer-header-bar">
+      <div className="explorer-header-left">
+        <h2>{hasGroundTruth ? 'Диагностика по примерам' : 'Предсказания по выборке'}</h2>
+
+        <div className="fold-inline-picker">
+          <label className="fold-inline-label" htmlFor="results-fold-select">
+            Фолд
+          </label>
+          <select
+            id="results-fold-select"
+            className="fold-inline-select mono"
+            value={activeFold?.fold_id ?? ''}
+            disabled={folds.length === 0}
+            onChange={(e) => {
+              setConfirmDeleteFoldId(null);
+              onSelectFold(e.target.value);
+            }}
+            title={activeFold ? activeFold.description || activeFold.source_info : undefined}
+          >
+            {folds.length === 0 ? (
+              <option value="">Нет фолдов</option>
+            ) : (
+              folds.map((f) => (
+                <option key={f.fold_id} value={f.fold_id}>
+                  {f.name} ({f.n_samples})
+                  {f.has_ground_truth === false ? ' · без эталона' : ''}
+                </option>
+              ))
+            )}
+          </select>
+
+          {activeFold && !activeFold.is_builtin ? (
+            isConfirmingDelete ? (
+              <div className="fold-confirm-group">
+                <button
+                  type="button"
+                  className="fold-delete-mini is-danger"
+                  disabled={isDeletingFold}
+                  onClick={() => {
+                    onDeleteFold(activeFold);
+                    setConfirmDeleteFoldId(null);
+                  }}
+                >
+                  Удалить
+                </button>
+                <button
+                  type="button"
+                  className="fold-delete-mini"
+                  onClick={() => setConfirmDeleteFoldId(null)}
+                >
+                  Отмена
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                className="fold-delete-mini"
+                title={`Удалить фолд «${activeFold.name}»`}
+                aria-label={`Удалить фолд ${activeFold.name}`}
+                onClick={() => setConfirmDeleteFoldId(activeFold.fold_id)}
+              >
+                ✕
+              </button>
+            )
+          ) : null}
+        </div>
+
+        {canQuerySamples ? (
+          <Badge className="mono">
+            {totalFiltered !== totalInSplit
+              ? `${items.length} из ${totalFiltered} (всего ${totalInSplit})`
+              : `${items.length} / ${totalInSplit}`}
+          </Badge>
+        ) : null}
+        {activeFold && !hasGroundTruth ? (
+          <Badge className="badge-predicted" title="Эталонные S-параметры отсутствуют — отображаются прогнозы модели">
+            только прогноз
+          </Badge>
+        ) : null}
+      </div>
+
+      <div className="explorer-header-actions">
+        {activeFold ? (
+          <>
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={isEvaluating || !selectedModelId}
+              onClick={onEvaluateSelected}
+              title={
+                hasGroundTruth
+                  ? 'Запустить инференс и пересчитать метрики для выбранной модели'
+                  : 'Посчитать S-параметры выбранной моделью для всех примеров фолда'
+              }
+            >
+              {hasGroundTruth ? '▶ Оценить' : '▶ Посчитать'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={isEvaluating || modelsCount === 0}
+              onClick={onEvaluateAll}
+              title="Запустить расчёт для всех моделей этого фильтра"
+            >
+              ▶▶ Все ({modelsCount})
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={!isModelEvaluatedOnFold || !selectedModelId || isEvaluating || isExportingResults}
+              onClick={() => void handleExportResults()}
+              title={
+                !isModelEvaluatedOnFold
+                  ? 'Сначала выполните расчёт модели на этом фолде'
+                  : 'Выгрузить результаты предсказаний (predictions.npz + sample_id_mapping.csv + отчёт + SHA-256)'
+              }
+            >
+              {isExportingResults ? (
+                <>
+                  <span className="spinner" /> Результаты…
+                </>
+              ) : (
+                '💾 Экспорт результатов'
+              )}
+            </button>
+          </>
+        ) : null}
+        <button type="button" className="btn btn-primary btn-sm" onClick={onOpenCreateFold}>
+          + Фолд
+        </button>
+      </div>
+    </div>
+  );
+
+  const progressBanner = runningJob ? (
+    <div className="fold-eval-progress" role="status" aria-live="polite">
+      <div className="row-wrap" style={{ justifyContent: 'space-between', fontSize: 12 }}>
+        <span>
+          <span className="spinner" style={{ marginRight: 6 }} />
+          Расчёт <strong className="mono">{runningJob.current_model_id ?? '—'}</strong> · образец{' '}
+          <span className="mono">
+            {runningJob.current_sample}/{runningJob.total_samples}
+          </span>{' '}
+          · модель{' '}
+          <span className="mono">
+            {Math.min(runningJob.completed_models + 1, runningJob.total_models)}/{runningJob.total_models}
+          </span>
+        </span>
+        <span className="mono">{jobPct}%</span>
+      </div>
+      <div className="fold-progress-track">
+        <div className="fold-progress-fill" style={{ width: `${jobPct}%` }} />
+      </div>
+    </div>
+  ) : null;
+
   if (!activeFold) {
     return (
-      <section className="card stack" style={{ padding: 20, gap: 10 }}>
-        <h2 style={{ margin: 0, fontSize: 16 }}>Диагностика предсказаний по примерам</h2>
-        <p className="muted" style={{ margin: 0, fontSize: 13 }}>
-          Для данного фильтра пока нет фолдов с эталонными S-параметрами. Загрузите контрольную или
-          тестовую выборку (`.s2p`, архив или `.npz`), чтобы сравнить предсказания моделей с эталоном.
-        </p>
-        <div>
-          <button type="button" className="btn btn-primary btn-sm" onClick={onOpenCreateFold}>
-            + Создать фолд
-          </button>
+      <section className="card stack" style={{ gap: 12 }}>
+        {foldToolbar}
+        {progressBanner}
+        <div className="card-deep stack" style={{ padding: 18, gap: 10 }}>
+          <p className="muted" style={{ margin: 0, fontSize: 13 }}>
+            Для данного фильтра пока нет загруженных фолдов. Загрузите контрольную выборку (`.s2p` / `.npz` с
+            эталоном или `geometry.csv` / `inputs.npz` без эталона как в `closed_test`).
+          </p>
+          <div>
+            <button type="button" className="btn btn-primary btn-sm" onClick={onOpenCreateFold}>
+              + Создать фолд
+            </button>
+          </div>
         </div>
       </section>
     );
@@ -335,72 +582,73 @@ export function SampleExplorer({
 
   if (!isModelEvaluatedOnFold) {
     return (
-      <section className="card stack" style={{ padding: 20, gap: 10 }}>
-        <h2 style={{ margin: 0, fontSize: 16 }}>
-          Модель ещё не оценена на фолде «{activeFold.name}» ({activeFold.n_samples} пр.)
-        </h2>
-        <p className="muted" style={{ margin: 0, fontSize: 13 }}>
-          Запустите расчёт метрик и S-параметров для выбранной модели или сразу для всех моделей этого фильтра.
-        </p>
-        <div className="row-wrap" style={{ gap: 8 }}>
-          <button
-            type="button"
-            className="btn btn-primary btn-sm"
-            disabled={isEvaluating || !selectedModelId}
-            onClick={onEvaluateSelected}
-          >
-            ▶ Оценить выбранную модель
-          </button>
-          <button
-            type="button"
-            className="btn btn-sm"
-            disabled={isEvaluating || modelsCount === 0}
-            onClick={onEvaluateAll}
-          >
-            ▶▶ Оценить все модели ({modelsCount})
-          </button>
+      <section className="card stack" style={{ gap: 12 }}>
+        {foldToolbar}
+        {progressBanner}
+        <div className="card-deep stack" style={{ padding: 18, gap: 10 }}>
+          <h3 style={{ margin: 0, fontSize: 15 }}>
+            {hasGroundTruth
+              ? `Модель ещё не оценена на фолде «${activeFold.name}» (${activeFold.n_samples} пр.)`
+              : `S-параметры ещё не посчитаны на фолде «${activeFold.name}» (${activeFold.n_samples} пр.)`}
+          </h3>
+          <p className="muted" style={{ margin: 0, fontSize: 13 }}>
+            {hasGroundTruth
+              ? 'Запустите расчёт метрик и S-параметров для выбранной модели или сразу для всех моделей этого фильтра.'
+              : 'Эта выборка содержит только геометрию фильтра без эталонных S-параметров. Модель выполнит инференс и построит графики прогноза и нулей передачи.'}
+          </p>
+          <div className="row-wrap" style={{ gap: 8 }}>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              disabled={isEvaluating || !selectedModelId}
+              onClick={onEvaluateSelected}
+            >
+              {hasGroundTruth ? '▶ Оценить выбранную модель' : '▶ Посчитать S-параметры моделью'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={isEvaluating || modelsCount === 0}
+              onClick={onEvaluateAll}
+            >
+              ▶▶ Для всех моделей ({modelsCount})
+            </button>
+          </div>
         </div>
       </section>
     );
   }
 
   return (
-    <section className="card">
-      <div className="section-header">
-        <div className="row-wrap" style={{ gap: 10 }}>
-          <h2>Диагностика предсказаний по примерам</h2>
-          <Badge className="mono">
-            {totalFiltered !== totalInSplit
-              ? `Показано ${items.length} из ${totalFiltered} (всего ${totalInSplit})`
-              : `${items.length} / ${totalInSplit}`}
-          </Badge>
-          <Badge className="mono">{activeFold.name}</Badge>
-        </div>
-      </div>
+    <section className="card stack" style={{ gap: 10 }}>
+      {foldToolbar}
+      {progressBanner}
 
-      <div className="sample-controls-bar">
+      <div className="sample-controls-bar" style={{ marginBottom: 0 }}>
         <div className="selector-search-row">
           <div style={{ width: 280, maxWidth: '100%' }}>
             <input
               type="text"
               value={draft.q}
-              placeholder="Поиск по sample_id или имени .s2p…"
+              placeholder={hasGroundTruth ? 'Поиск по sample_id или имени .s2p…' : 'Поиск по ID или sample_id…'}
               onChange={(e) => setDraft((prev) => ({ ...prev, q: e.target.value }))}
             />
           </div>
-          <button
-            type="button"
-            className={`filter-icon-btn${showFilters ? ' active' : ''}${activeFilterCount > 0 ? ' has-active' : ''}`}
-            aria-label="Фильтры примеров"
-            aria-expanded={showFilters}
-            title="Фильтры примеров"
-            onClick={() => setShowFilters((v) => !v)}
-          >
-            <FilterFunnelIcon />
-            {activeFilterCount > 0 ? (
-              <span className="filter-icon-badge mono">{activeFilterCount}</span>
-            ) : null}
-          </button>
+          {hasGroundTruth ? (
+            <button
+              type="button"
+              className={`filter-icon-btn${showFilters ? ' active' : ''}${activeFilterCount > 0 ? ' has-active' : ''}`}
+              aria-label="Фильтры примеров"
+              aria-expanded={showFilters}
+              title="Фильтры примеров"
+              onClick={() => setShowFilters((v) => !v)}
+            >
+              <FilterFunnelIcon />
+              {activeFilterCount > 0 ? (
+                <span className="filter-icon-badge mono">{activeFilterCount}</span>
+              ) : null}
+            </button>
+          ) : null}
           {hasAnyFilterOrSearch ? (
             <button type="button" className="btn" onClick={handleResetFilters}>
               Сбросить
@@ -412,8 +660,8 @@ export function SampleExplorer({
         </span>
       </div>
 
-      {showFilters ? (
-        <div className="sample-filter-panel">
+      {hasGroundTruth && showFilters ? (
+        <div className="sample-filter-panel" style={{ marginBottom: 0 }}>
           <div className="sample-filter-grid">
             <div className="selector-range-field">
               <span className="selector-field-label">SSE</span>
@@ -490,9 +738,7 @@ export function SampleExplorer({
       ) : null}
 
       {samplesInfiniteQuery.error instanceof Error ? (
-        <div className="alert-error" style={{ marginBottom: 10 }}>
-          {samplesInfiniteQuery.error.message}
-        </div>
+        <div className="alert-error">{samplesInfiniteQuery.error.message}</div>
       ) : null}
 
       <div className="stack">
@@ -504,84 +750,162 @@ export function SampleExplorer({
           >
             <table>
               <thead>
-                <tr>
-                  <th
-                    className={`sortable-th${sortBy === 'sample_id' ? ' is-sorted' : ''}`}
-                    onClick={() => handleColumnSort('sample_id')}
-                  >
-                    ID{renderSortIcon('sample_id')}
-                  </th>
-                  <th
-                    className={`sortable-th${sortBy === 'filename' ? ' is-sorted' : ''}`}
-                    onClick={() => handleColumnSort('filename')}
-                  >
-                    Файл{renderSortIcon('filename')}
-                  </th>
-                  <th
-                    className={`sortable-th${sortBy === 'sse' ? ' is-sorted' : ''}`}
-                    onClick={() => handleColumnSort('sse')}
-                  >
-                    SSE{renderSortIcon('sse')}
-                  </th>
-                  <th
-                    className={`sortable-th${sortBy === 'mae_mag' ? ' is-sorted' : ''}`}
-                    onClick={() => handleColumnSort('mae_mag')}
-                  >
-                    MAE |S|{renderSortIcon('mae_mag')}
-                  </th>
-                  <th
-                    className={`sortable-th${sortBy === 'target_freq_db_diff' ? ' is-sorted' : ''}`}
-                    onClick={() => handleColumnSort('target_freq_db_diff')}
-                  >
-                    Δf₀ (дБ){renderSortIcon('target_freq_db_diff')}
-                  </th>
-                  <th
-                    className={`sortable-th${sortBy === 'passband_max_db_diff' ? ' is-sorted' : ''}`}
-                    onClick={() => handleColumnSort('passband_max_db_diff')}
-                  >
-                    Δполосой (дБ){renderSortIcon('passband_max_db_diff')}
-                  </th>
-                  <th
-                    className={`sortable-th${sortBy === 'tz_mismatch_mhz' ? ' is-sorted' : ''}`}
-                    onClick={() => handleColumnSort('tz_mismatch_mhz')}
-                  >
-                    ΔTZ (МГц){renderSortIcon('tz_mismatch_mhz')}
-                  </th>
-                  <th
-                    className={`sortable-th${sortBy === 'tz_count_diff' ? ' is-sorted' : ''}`}
-                    onClick={() => handleColumnSort('tz_count_diff')}
-                  >
-                    Δn TZ{renderSortIcon('tz_count_diff')}
-                  </th>
-                </tr>
+                {hasGroundTruth ? (
+                  <tr>
+                    <th
+                      className={`sortable-th${effectiveSortBy === 'sample_id' ? ' is-sorted' : ''}`}
+                      onClick={() => handleColumnSort('sample_id')}
+                    >
+                      ID{renderSortIcon('sample_id')}
+                    </th>
+                    <th
+                      className={`sortable-th${effectiveSortBy === 'filename' ? ' is-sorted' : ''}`}
+                      onClick={() => handleColumnSort('filename')}
+                    >
+                      Файл{renderSortIcon('filename')}
+                    </th>
+                    <th
+                      className={`sortable-th${effectiveSortBy === 'sse' ? ' is-sorted' : ''}`}
+                      onClick={() => handleColumnSort('sse')}
+                    >
+                      SSE{renderSortIcon('sse')}
+                    </th>
+                    <th
+                      className={`sortable-th${effectiveSortBy === 'mae_mag' ? ' is-sorted' : ''}`}
+                      onClick={() => handleColumnSort('mae_mag')}
+                    >
+                      MAE |S|{renderSortIcon('mae_mag')}
+                    </th>
+                    <th
+                      className={`sortable-th${effectiveSortBy === 'target_freq_db_diff' ? ' is-sorted' : ''}`}
+                      onClick={() => handleColumnSort('target_freq_db_diff')}
+                    >
+                      Δf₀ (дБ){renderSortIcon('target_freq_db_diff')}
+                    </th>
+                    <th
+                      className={`sortable-th${effectiveSortBy === 'passband_max_db_diff' ? ' is-sorted' : ''}`}
+                      onClick={() => handleColumnSort('passband_max_db_diff')}
+                    >
+                      Δполосой (дБ){renderSortIcon('passband_max_db_diff')}
+                    </th>
+                    <th
+                      className={`sortable-th${effectiveSortBy === 'tz_mismatch_mhz' ? ' is-sorted' : ''}`}
+                      onClick={() => handleColumnSort('tz_mismatch_mhz')}
+                    >
+                      ΔTZ (МГц){renderSortIcon('tz_mismatch_mhz')}
+                    </th>
+                    <th
+                      className={`sortable-th${effectiveSortBy === 'tz_count_diff' ? ' is-sorted' : ''}`}
+                      onClick={() => handleColumnSort('tz_count_diff')}
+                    >
+                      Δn TZ{renderSortIcon('tz_count_diff')}
+                    </th>
+                  </tr>
+                ) : (
+                  <tr>
+                    <th
+                      className={`sortable-th${effectiveSortBy === 'sample_id' ? ' is-sorted' : ''}`}
+                      onClick={() => handleColumnSort('sample_id')}
+                    >
+                      #{renderSortIcon('sample_id')}
+                    </th>
+                    <th
+                      className={`sortable-th${effectiveSortBy === 'filename' ? ' is-sorted' : ''}`}
+                      onClick={() => handleColumnSort('filename')}
+                    >
+                      Образец{renderSortIcon('filename')}
+                    </th>
+                    <th
+                      className={`sortable-th${effectiveSortBy === 's21_f0_db' ? ' is-sorted' : ''}`}
+                      onClick={() => handleColumnSort('s21_f0_db')}
+                    >
+                      |S₂₁(f₀)| (дБ){renderSortIcon('s21_f0_db')}
+                    </th>
+                    <th
+                      className={`sortable-th${effectiveSortBy === 'max_sigma_max' ? ' is-sorted' : ''}`}
+                      onClick={() => handleColumnSort('max_sigma_max')}
+                    >
+                      max σ_max{renderSortIcon('max_sigma_max')}
+                    </th>
+                    <th
+                      className={`sortable-th${effectiveSortBy === 'tz_total_count' ? ' is-sorted' : ''}`}
+                      onClick={() => handleColumnSort('tz_total_count')}
+                    >
+                      TZ (л / п){renderSortIcon('tz_total_count')}
+                    </th>
+                  </tr>
+                )}
               </thead>
               <tbody>
                 {items.length === 0 && !samplesInfiniteQuery.isFetching ? (
                   <tr>
-                    <td colSpan={8} className="muted" style={{ textAlign: 'center', padding: 20 }}>
+                    <td colSpan={hasGroundTruth ? 8 : 5} className="muted" style={{ textAlign: 'center', padding: 20 }}>
                       Нет примеров по заданным фильтрам
                     </td>
                   </tr>
                 ) : (
                   items.map((item) => {
                     const isSel = item.sample_id === selectedSampleId;
+                    if (!hasGroundTruth) {
+                      return (
+                        <tr
+                          key={item.sample_id}
+                          className={`clickable${isSel ? ' selected-row' : ''}`}
+                          onClick={() =>
+                            setPickedSample({
+                              modelId: selectedModelId,
+                              foldId: activeFoldId,
+                              sampleId: item.sample_id,
+                            })
+                          }
+                        >
+                          <td className="mono">{item.sample_id}</td>
+                          <td className="mono" title={item.full_path}>
+                            {item.filename}
+                          </td>
+                          <td className="mono">
+                            {item.s21_f0_db !== null && item.s21_f0_db !== undefined
+                              ? item.s21_f0_db.toFixed(3)
+                              : '—'}
+                          </td>
+                          <td className="mono">
+                            {item.max_sigma_max !== null && item.max_sigma_max !== undefined
+                              ? item.max_sigma_max.toFixed(4)
+                              : '—'}
+                          </td>
+                          <td className="mono">
+                            {item.tz_left_count ?? 0} / {item.tz_right_count ?? 0}
+                          </td>
+                        </tr>
+                      );
+                    }
                     const tzTxt = item.tz_mismatch_mhz === null ? '—' : item.tz_mismatch_mhz.toFixed(2);
                     return (
                       <tr
                         key={item.sample_id}
                         className={`clickable${isSel ? ' selected-row' : ''}`}
-                        onClick={() => setPickedSample({ modelId: selectedModelId, foldId: activeFoldId, sampleId: item.sample_id })}
+                        onClick={() =>
+                          setPickedSample({
+                            modelId: selectedModelId,
+                            foldId: activeFoldId,
+                            sampleId: item.sample_id,
+                          })
+                        }
                       >
                         <td className="mono">{item.sample_id}</td>
                         <td className="mono" title={item.full_path}>
                           {item.filename}
                         </td>
-                        <td className="mono">{item.sse.toFixed(3)}</td>
-                        <td className="mono">{item.mae_mag.toFixed(5)}</td>
-                        <td className="mono">{item.target_freq_db_diff.toFixed(3)}</td>
-                        <td className="mono">{item.passband_max_db_diff.toFixed(3)}</td>
+                        <td className="mono">{item.sse !== null ? item.sse.toFixed(3) : '—'}</td>
+                        <td className="mono">{item.mae_mag !== null ? item.mae_mag.toFixed(5) : '—'}</td>
+                        <td className="mono">
+                          {item.target_freq_db_diff !== null ? item.target_freq_db_diff.toFixed(3) : '—'}
+                        </td>
+                        <td className="mono">
+                          {item.passband_max_db_diff !== null ? item.passband_max_db_diff.toFixed(3) : '—'}
+                        </td>
                         <td className="mono">{tzTxt}</td>
-                        <td className="mono">{item.tz_count_diff}</td>
+                        <td className="mono">{item.tz_count_diff ?? '—'}</td>
                       </tr>
                     );
                   })
@@ -616,12 +940,25 @@ export function SampleExplorer({
             <div>
               <h2>
                 {detail
-                  ? `Пример val_id=${detail.sample_id} · датасет #${detail.dataset_idx}`
+                  ? detail.has_ground_truth === false
+                    ? `Образец ${detail.filename} · #${detail.sample_id}`
+                    : `Пример val_id=${detail.sample_id} · датасет #${detail.dataset_idx}`
                   : 'Выберите пример в таблице выше'}
               </h2>
               {detail ? (
                 <div className="muted mono" style={{ fontSize: 11.5 }}>
-                  {detail.filename}
+                  {detail.has_ground_truth === false
+                    ? [
+                        detail.metrics.s21_f0_db !== null && detail.metrics.s21_f0_db !== undefined
+                          ? `|S₂₁(f₀)| = ${detail.metrics.s21_f0_db.toFixed(3)} дБ`
+                          : null,
+                        detail.metrics.max_sigma_max !== null && detail.metrics.max_sigma_max !== undefined
+                          ? `max σ_max = ${detail.metrics.max_sigma_max.toFixed(4)}`
+                          : null,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ') || detail.filename
+                    : detail.filename}
                 </div>
               ) : null}
             </div>

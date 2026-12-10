@@ -21,7 +21,7 @@ export interface ParameterMeta {
   step_mm: number;
 }
 
-export type VerdictStatus = 'GO' | 'DEBUG' | 'NO-GO' | 'PENDING';
+export type VerdictStatus = 'GO' | 'DEBUG' | 'NO-GO' | 'PENDING' | 'PREDICTED';
 
 export interface Verdict {
   status: VerdictStatus | string;
@@ -226,12 +226,36 @@ export interface PredictResponse {
   cached?: boolean;
 }
 
+export type HistoryMetricKey =
+  | 'val_r2'
+  | 'val_mag_mae'
+  | 'val_loss'
+  | 'train_loss'
+  | 'val_tz_f1'
+  | 'val_pb_gd_ns'
+  | 'val_sb_phase_p95_deg';
+
 export interface HistoryRow {
   epoch: number;
   val_r2?: number;
+  val_mag_mae?: number;
   val_loss?: number;
   train_loss?: number;
+  val_tz_f1?: number;
+  val_pb_gd_ns?: number;
+  val_sb_phase_p95_deg?: number;
 }
+
+export type ErrorHistogramKey =
+  | 'sse'
+  | 'mae_mag'
+  | 'tz_mismatch_mhz'
+  | 'tz_depth_diff_db'
+  | 'target_freq_db_diff'
+  | 'passband_max_db_diff'
+  | 'tz_count_diff';
+
+export type ErrorHistogramSet = Partial<Record<ErrorHistogramKey, Histogram>>;
 
 export interface SvdRank {
   r_c: number;
@@ -257,6 +281,7 @@ export interface FoldSummary {
   name: string;
   description: string;
   is_builtin: boolean;
+  has_ground_truth?: boolean;
   created_at: string;
   source_info: string;
   n_samples: number;
@@ -268,7 +293,7 @@ export interface FoldSummary {
 
 export interface EvalJobModelResult {
   val_r2: number | null;
-  val_magnitude_mae: number;
+  val_magnitude_mae: number | null;
   verdict: Verdict;
 }
 
@@ -340,9 +365,18 @@ export interface TrainingSummary {
   models: ModelEntry[];
   svd_audit: SvdAudit | null;
   histories: Record<string, HistoryRow[]>;
-  error_histograms?: Record<string, { sse: Histogram; mae_mag: Histogram }>;
+  error_histograms?: Record<string, ErrorHistogramSet>;
   physics_checks: PhysicsChecks;
   verdict: Verdict | null;
+}
+
+export type ExportParamsFormat = 'csv' | 'npz' | 'dataset_npz' | 'json' | 'zip';
+
+export interface ExportParamsRequest {
+  params: ParamValues;
+  format: ExportParamsFormat;
+  model_id?: string | null;
+  sample_id?: string | null;
 }
 
 export type EvalCategory = 'all' | 'best' | 'worst' | 'high_target_db_diff' | 'tz_mismatch';
@@ -354,7 +388,10 @@ export type EvalSampleSortBy =
   | 'target_freq_db_diff'
   | 'passband_max_db_diff'
   | 'tz_mismatch_mhz'
-  | 'tz_count_diff';
+  | 'tz_count_diff'
+  | 's21_f0_db'
+  | 'max_sigma_max'
+  | 'tz_total_count';
 export type SortDir = 'asc' | 'desc';
 
 export interface Histogram {
@@ -367,13 +404,19 @@ export interface EvalSampleItem {
   dataset_idx: number;
   filename: string;
   full_path: string;
-  sse: number;
-  mae_mag: number;
-  target_freq_db_diff: number;
-  passband_max_db_diff: number;
-  tz_count_diff: number;
+  sse: number | null;
+  mae_mag: number | null;
+  target_freq_db_diff: number | null;
+  passband_max_db_diff: number | null;
+  tz_count_diff: number | null;
   tz_mismatch_mhz: number | null;
   tz_depth_diff_db: number | null;
+  s21_f0_db?: number | null;
+  max_sigma_max?: number | null;
+  is_passive?: boolean | null;
+  tz_left_count?: number | null;
+  tz_right_count?: number | null;
+  tz_total_count?: number | null;
 }
 
 export interface EvalSamplesQuery {
@@ -401,6 +444,7 @@ export interface EvalSamplesResponse {
   model_id: string | null;
   fold_id: string;
   split?: string;
+  has_ground_truth?: boolean;
   evaluated?: boolean;
   category: EvalCategory;
   total_in_split: number;
@@ -410,7 +454,7 @@ export interface EvalSamplesResponse {
   returned: number;
   has_more?: boolean;
   items: EvalSampleItem[];
-  histograms: { sse?: Histogram; mae_mag?: Histogram };
+  histograms: ErrorHistogramSet;
 }
 
 export interface SParamCurves {
@@ -427,23 +471,30 @@ export interface EvalSampleDetail {
   model_id: string;
   fold_id: string;
   split?: string;
+  has_ground_truth?: boolean;
   sample_id: number;
   dataset_idx: number;
   filename: string;
   metrics: {
-    sse: number;
-    mae_mag: number;
-    target_freq_db_diff: number;
-    passband_max_db_diff: number;
-    tz_count_diff: number;
+    sse: number | null;
+    mae_mag: number | null;
+    target_freq_db_diff: number | null;
+    passband_max_db_diff: number | null;
+    tz_count_diff: number | null;
     tz_mismatch_mhz: number | null;
     tz_depth_diff_db: number | null;
+    s21_f0_db?: number | null;
+    max_sigma_max?: number | null;
+    is_passive?: boolean | null;
+    tz_left_count?: number | null;
+    tz_right_count?: number | null;
+    tz_total_count?: number | null;
   };
   params: ParamValues;
   geometry_mm: number[];
   f_ghz: number[];
   f0_ghz: number;
-  true: SParamCurves;
+  true: SParamCurves | null;
   pred: SParamCurves;
-  complex_error: { s11: number[]; s21: number[]; s22: number[]; rms: number[] };
+  complex_error: { s11: number[]; s21: number[]; s22: number[]; rms: number[] } | null;
 }

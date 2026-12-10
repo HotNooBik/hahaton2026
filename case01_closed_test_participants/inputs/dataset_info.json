@@ -1,0 +1,31 @@
+{
+  "case": 1,
+  "samples": 1000,
+  "geometry_unit": "mm",
+  "parameter_names": [
+    "cavity_l1",
+    "cavity_l2",
+    "cavity_l3",
+    "cavity_l4",
+    "cavity_l5",
+    "cavity_l6",
+    "iris_h01",
+    "iris_h12",
+    "iris_h23",
+    "iris_h34",
+    "iris_h45",
+    "iris_h49",
+    "iris_h56",
+    "iris_h58",
+    "iris_h67",
+    "iris_h211",
+    "iris_h310"
+  ],
+  "frequency_unit": "Hz",
+  "frequency_points": 2001,
+  "frequency_start_hz": 12627912000.0,
+  "frequency_end_hz": 12832914000.0,
+  "nominal_frequency_step_hz": 102501.0,
+  "reference_impedance_ohm": 50,
+  "csv_and_npz": "Two equivalent representations of the same 1000 inputs; no target S included"
+}

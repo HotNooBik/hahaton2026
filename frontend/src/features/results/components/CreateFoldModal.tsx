@@ -69,7 +69,9 @@ export function CreateFoldModal({
 
     if (sourceMode === 'upload') {
       if (files.length === 0) {
-        setFormError('Выберите файлы `.s2p`, архив (`.zip` / `.tar.gz`), файл `.npz` или папку.');
+        setFormError(
+          'Выберите `.s2p`, `.npz` (`dataset.npz` / `inputs.npz`), `.csv` (`geometry.csv`), архив или папку.',
+        );
         return;
       }
       const fd = new FormData();
@@ -88,8 +90,8 @@ export function CreateFoldModal({
             .notify(
               'success',
               `Фолд «${res.fold.name}» создан`,
-              `${res.fold.n_samples} примеров · ${res.fold.n_frequencies} частот`,
-              3000,
+              `${res.fold.n_samples} примеров · ${res.fold.n_frequencies} частот${res.fold.has_ground_truth === false ? ' · без эталона S' : ''}`,
+              3200,
             );
           setName('');
           setDescription('');
@@ -122,8 +124,8 @@ export function CreateFoldModal({
             .notify(
               'success',
               `Фолд «${res.fold.name}» создан`,
-              `${res.fold.n_samples} примеров · ${res.fold.n_frequencies} частот`,
-              3000,
+              `${res.fold.n_samples} примеров · ${res.fold.n_frequencies} частот${res.fold.has_ground_truth === false ? ' · без эталона S' : ''}`,
+              3200,
             );
           setName('');
           setDescription('');
@@ -157,7 +159,8 @@ export function CreateFoldModal({
               Создать фолд / контрольную выборку
             </h2>
             <p className="muted" style={{ margin: '4px 0 0', fontSize: 12.5 }}>
-              Поддерживаются Touchstone `.s2p` (файлы или папка), архивы `.zip` / `.tar.gz` и `.npz`
+              С эталоном: `.s2p`, `.npz` (`X`, `f_hz`, `S`), архивы. Без эталона (`closed_test`): `geometry.csv` (+
+              `frequency_hz.csv`) или `inputs.npz` — модель посчитает прогноз S-параметров.
             </p>
           </div>
           <button type="button" className="btn btn-sm" disabled={isPending} onClick={onClose}>
@@ -215,7 +218,7 @@ export function CreateFoldModal({
               <input
                 ref={fileInputRef}
                 type="file"
-                accept=".s2p,.zip,.tar,.tgz,.tar.gz,.npz"
+                accept=".s2p,.zip,.tar,.tgz,.tar.gz,.npz,.csv"
                 multiple
                 style={{ display: 'none' }}
                 onChange={(e) => {
@@ -230,9 +233,10 @@ export function CreateFoldModal({
                 {...({ webkitdirectory: '', directory: '' } as Record<string, string>)}
                 style={{ display: 'none' }}
                 onChange={(e) => {
-                  const picked = Array.from(e.target.files ?? []).filter((f) =>
-                    f.name.toLowerCase().endsWith('.s2p'),
-                  );
+                  const picked = Array.from(e.target.files ?? []).filter((f) => {
+                    const lower = f.name.toLowerCase();
+                    return lower.endsWith('.s2p') || lower.endsWith('.npz') || lower.endsWith('.csv');
+                  });
                   setFiles(picked);
                 }}
               />
@@ -243,14 +247,14 @@ export function CreateFoldModal({
                   className="btn btn-sm"
                   onClick={() => fileInputRef.current?.click()}
                 >
-                  📄 Выбрать файлы (.s2p / .zip / .npz)
+                  📄 Выбрать файлы (.s2p / .csv / .npz / .zip)
                 </button>
                 <button
                   type="button"
                   className="btn btn-sm"
                   onClick={() => folderInputRef.current?.click()}
                 >
-                  📁 Выбрать папку с .s2p
+                  📁 Выбрать папку
                 </button>
               </div>
 
@@ -265,17 +269,18 @@ export function CreateFoldModal({
                 </div>
               ) : (
                 <div className="muted" style={{ fontSize: 12 }}>
-                  Файлы не выбраны. Для каждого `.s2p` будет прочитан заголовок `Parameters` и матрица S.
+                  Можно загрузить как размеченные `.s2p`/`.npz`, так и входную геометрию `closed_test` (`geometry.csv` +
+                  `frequency_hz.csv` или `inputs.npz`) без эталонных S-параметров.
                 </div>
               )}
             </div>
           ) : (
             <label className="fold-form-field">
-              <span className="fold-form-label">Путь в директории `data/`, `projects/` или `artifacts/`</span>
+              <span className="fold-form-label">Путь к папке или файлу внутри проекта (сервер)</span>
               <input
                 type="text"
                 className="fold-input mono"
-                placeholder="Например: data/control_test или data/ds_filter_12order/..."
+                placeholder="case01_closed_test_participants/inputs"
                 value={serverPath}
                 onChange={(e) => setServerPath(e.target.value)}
               />

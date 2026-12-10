@@ -8,6 +8,7 @@ import { AppHeader } from '@/components/layout/AppHeader';
 import { KpiCard } from '@/components/ui/KpiCard';
 import { SParamToggleBar } from '@/components/ui/SParamToggleBar';
 import { SplitPane } from '@/components/ui/SplitPane';
+import { formatFilterHeaderSubtitle } from '@/domain/formatting';
 import { useLoadingToast } from '@/hooks/useLoadingToast';
 import { useSimulatorStore } from '@/store/simulatorStore';
 import { useToastStore } from '@/store/toastStore';
@@ -194,14 +195,12 @@ export default function SimulatorPage() {
     runNow,
   ]);
 
-  const activeModel = models.find((m) => m.model_id === selectedModelId) ?? models[0];
   const hasModels = models.length > 0;
-  const verdictStatus = hasModels ? (activeModel?.verdict?.status ?? 'PENDING') : undefined;
   const filterSpec = configQuery.data?.filter;
-  const pageTitle = filterSpec?.name ?? '3D-симулятор СВЧ-фильтра';
-  const pageSubtitle = filterSpec
-    ? `${filterSpec.f_min_ghz.toFixed(3)}–${filterSpec.f_max_ghz.toFixed(3)} ГГц (${filterSpec.n_frequencies} т., f₀ = ${filterSpec.target_freq_ghz.toFixed(2)} ГГц) · ${filterSpec.n_parameters} геом. параметров`
-    : 'Загрузка конфигурации фильтра…';
+  const pageTitle = filterSpec?.name
+    ? `Суррогатная модель для ${filterSpec.name}`
+    : `Суррогатная модель для ${filterId}`;
+  const pageSubtitle = formatFilterHeaderSubtitle(filterSpec);
 
   const leftTzCount = prediction?.transmission_zeros.left.length ?? 0;
   const rightTzCount = prediction?.transmission_zeros.right.length ?? 0;
@@ -287,23 +286,20 @@ export default function SimulatorPage() {
   const combinedError = error ?? (configQuery.error instanceof Error ? configQuery.error.message : null);
 
   return (
-    <div className="app-shell is-live-shell">
-      <div className="container">
-        <AppHeader
-          filterId={filterId}
-          title={pageTitle}
-          subtitle={pageSubtitle}
-          verdictStatus={verdictStatus}
-          rightSlot={
+    <div className="page-with-header">
+      <AppHeader filterId={filterId} title={pageTitle} subtitle={pageSubtitle} />
+
+      <div className="app-shell is-live-shell">
+        <div className="container">
+          <section className="card sim-model-bar-card" aria-label="Выбор суррогатной модели">
             <SimulatorToolbar
               models={models}
               isReloading={reloadMutation.isPending}
               onReloadModels={handleReloadModels}
             />
-          }
-        />
+          </section>
 
-        {combinedError ? <div className="alert-error">{combinedError}</div> : null}
+          {combinedError ? <div className="alert-error">{combinedError}</div> : null}
 
         <div className="live-workspace">
           <SplitPane
@@ -417,6 +413,7 @@ export default function SimulatorPage() {
           />
         </div>
       </div>
+    </div>
     </div>
   );
 }
