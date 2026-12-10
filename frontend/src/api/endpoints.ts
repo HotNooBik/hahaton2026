@@ -5,6 +5,7 @@ import type {
   EvalSamplesQuery,
   EvalSamplesResponse,
   EvalSplit,
+  FavoriteModelResponse,
   ModelsResponse,
   ParamValues,
   PredictRequest,
@@ -31,6 +32,12 @@ export const api = {
   listModels: (signal?: AbortSignal) => requestJson<ModelsResponse>('/api/models', { signal }),
 
   reloadModels: () => requestJson<ReloadModelsResponse>('/api/models/reload', { method: 'POST' }),
+
+  setFavoriteModel: (modelId: string | null) =>
+    requestJson<FavoriteModelResponse>('/api/models/favorite', {
+      method: 'PUT',
+      body: { model_id: modelId },
+    }),
 
   warmupModel: (modelId: string, signal?: AbortSignal) =>
     requestJson<WarmupResponse>(`/api/models/${encodeURIComponent(modelId)}/warmup`, { method: 'POST', signal }),

@@ -127,6 +127,7 @@ export function SampleExplorer({
   const [showTz, setShowTz] = useState(true);
   const [zoomMode, setZoomMode] = useState<ZoomMode>('passband');
   const [customXRange, setCustomXRange] = useState<[number, number] | null>(null);
+  const [showSampleParams, setShowSampleParams] = useState(false);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -346,7 +347,7 @@ export function SampleExplorer({
             ) : null}
           </button>
           {hasAnyFilterOrSearch ? (
-            <button type="button" className="btn btn-sm" onClick={handleResetFilters}>
+            <button type="button" className="btn" onClick={handleResetFilters}>
               Сбросить
             </button>
           ) : null}
@@ -569,20 +570,26 @@ export function SampleExplorer({
                 </div>
               ) : null}
             </div>
-            <Link to={simulatorHref} className="btn btn-primary btn-sm">
-              Открыть в 3D-симуляторе →
-            </Link>
+            <div className="row-wrap" style={{ gap: 8 }}>
+              {detail ? (
+                <button
+                  type="button"
+                  className={`btn btn-sm${showSampleParams ? ' is-active-toggle' : ''}`}
+                  aria-expanded={showSampleParams}
+                  onClick={() => setShowSampleParams((v) => !v)}
+                >
+                  {showSampleParams ? '▾ Скрыть параметры фильтра' : '▸ Показать параметры фильтра'}
+                </button>
+              ) : null}
+              <Link to={simulatorHref} className="btn btn-primary btn-sm">
+                Открыть в 3D-симуляторе →
+              </Link>
+            </div>
           </div>
 
-          {detail ? (
-            <details className="card sample-params-details">
-              <summary className="sample-params-summary">
-                <span>17 геометрических параметров примера</span>
-                <span className="muted" style={{ fontSize: 11.5, fontWeight: 400 }}>
-                  нажмите, чтобы развернуть
-                </span>
-              </summary>
-              <div className="table-scroll" style={{ maxHeight: 260, marginTop: 8 }}>
+          {detail && showSampleParams ? (
+            <div className="card sample-params-panel">
+              <div className="table-scroll" style={{ maxHeight: 260 }}>
                 <table>
                   <thead>
                     <tr>
@@ -606,7 +613,7 @@ export function SampleExplorer({
                   </tbody>
                 </table>
               </div>
-            </details>
+            </div>
           ) : null}
 
           <SParamToggleBar

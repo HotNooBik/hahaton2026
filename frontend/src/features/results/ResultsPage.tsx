@@ -1,6 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 
-import { useAppConfig, useModelsPolling, useReloadModels, useTrainingSummary } from '@/api/queries';
+import {
+  useAppConfig,
+  useModelsPolling,
+  useReloadModels,
+  useSetFavoriteModel,
+  useTrainingSummary,
+} from '@/api/queries';
 import { api } from '@/api/endpoints';
 import type { Histogram } from '@/api/types';
 import { AppHeader } from '@/components/layout/AppHeader';
@@ -11,7 +17,7 @@ import { useToastStore } from '@/store/toastStore';
 
 import { ErrorHistogramChart } from './components/ErrorHistogramChart';
 import { ModelCardModal } from './components/ModelCardModal';
-import { ModelSelectorModal } from './components/ModelSelectorModal';
+import { ModelSelectorModal } from '@/components/models/ModelSelectorModal';
 import { SampleExplorer } from './components/SampleExplorer';
 import { TrainingCurvesChart } from './components/TrainingCurvesChart';
 import './results.css';
@@ -26,6 +32,7 @@ export default function ResultsPage() {
   const configQuery = useAppConfig();
   const modelsQuery = useModelsPolling(true);
   const reloadMutation = useReloadModels();
+  const favoriteMutation = useSetFavoriteModel();
 
   const effectiveSelectedModelId =
     selectedModelId !== null &&
@@ -79,6 +86,26 @@ export default function ResultsPage() {
     });
   };
 
+  const handleToggleFavorite = (nextFavId: string | null) => {
+    favoriteMutation.mutate(nextFavId, {
+      onSuccess: (res) => {
+        if (res.favorite_model_id) {
+          useToastStore
+            .getState()
+            .notify('success', 'Избранная модель сохранена', `${res.favorite_model_id} · открывается по умолчанию`, 2600);
+        } else {
+          useToastStore
+            .getState()
+            .notify('success', 'Избранная модель сброшена', `По умолчанию лучшая по R² (${res.best_model_id})`, 2600);
+        }
+      },
+      onError: (err) =>
+        useToastStore
+          .getState()
+          .notify('error', 'Не удалось обновить избранную модель', err instanceof Error ? err.message : undefined),
+    });
+  };
+
   const prevModelsVersionRef = useRef<string | null>(null);
   const refetchSummaryRef = useRef(summaryQuery.refetch);
   useEffect(() => {
@@ -115,7 +142,16 @@ export default function ResultsPage() {
     cpuModel && hardwareLabel !== cpuModel && !hardwareLabel.includes(cpuModel)
       ? `${hardwareLabel} · ${cpuModel}`
       : hardwareLabel;
-  const modelNote = verdict.reason || sel?.description || '';
+  const passbandStr =
+    sel?.passband_edge_median_mhz !== null && sel?.passband_edge_median_mhz !== undefined
+      ? sel.passband_edge_median_mhz.toFixed(2)
+      : '—';
+  const tzMismatchStr =
+    sel?.tz_median_mismatch_mhz !== null && sel?.tz_median_mismatch_mhz !== undefined
+      ? sel.tz_median_mismatch_mhz.toFixed(2)
+      : '—';
+  const edgeTzStr =
+    passbandStr === '—' && tzMismatchStr === '—' ? '—' : `${passbandStr} / ${tzMismatchStr} МГц`;
 
   const hasModelCard = Boolean(summary?.model_card_md?.trim() || sel?.has_model_card);
 
@@ -140,25 +176,50 @@ export default function ResultsPage() {
           <div className="selected-model-top">
             <div className="selected-model-info">
               <div className="selected-model-title-row">
-                <h2>
-                  {sel ? sel.display_name : '—'}
-                  {sel?.is_best ? ' ★' : ''}
-                </h2>
-                {(sel?.model_id ?? activeModelId) && (sel?.model_id ?? activeModelId) !== sel?.display_name ? (
-                  <Badge className="mono">{sel?.model_id ?? activeModelId}</Badge>
+                {sel ? (
+                  <button
+                    type="button"
+                    className={`model-star-btn${sel.is_favorite ? ' is-favorite' : ''}`}
+                    disabled={favoriteMutation.isPending}
+                    aria-pressed={Boolean(sel.is_favorite)}
+                    aria-label={
+                      sel.is_favorite
+                        ? `Убрать ${sel.display_name} из избранного`
+                        : `Сделать ${sel.display_name} избранной по умолчанию`
+                    }
+                    title={
+                      sel.is_favorite
+                        ? 'Избранная по умолчанию (нажмите, чтобы сбросить)'
+                        : 'Сделать избранной моделью по умолчанию'
+                    }
+                    onClick={() => handleToggleFavorite(sel.is_favorite ? null : sel.model_id)}
+                  >
+                    <svg
+                      width="16"
+                      height="16"
+                      viewBox="0 0 24 24"
+                      fill={sel.is_favorite ? 'currentColor' : 'none'}
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
+                    >
+                      <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
+                    </svg>
+                  </button>
                 ) : null}
-                <Badge className={verdictBadgeClass(verdict.status)}>{verdict.status}</Badge>
+                <h2 title={sel ? `${sel.model_id} · ${sel.architecture}` : undefined}>
+                  {sel ? sel.display_name : '—'}
+                </h2>
+                <Badge className={verdictBadgeClass(verdict.status)} title={verdict.reason || undefined}>
+                  {verdict.status}
+                </Badge>
                 {sel ? <Badge>{sel.model_type}</Badge> : null}
                 <span className="muted" style={{ fontSize: 12 }}>
                   {sel?.author ?? '—'}
-                  {sel?.architecture ? ` · ${sel.architecture}` : ''}
                 </span>
               </div>
-              {modelNote ? (
-                <p className="selected-model-desc" title={hardwareText}>
-                  {modelNote}
-                </p>
-              ) : null}
             </div>
 
             <div className="selected-model-actions">
@@ -193,7 +254,7 @@ export default function ResultsPage() {
 
           <div className="selected-model-metrics">
             <div className="selected-metric-cell">
-              <span className="selected-metric-label">R² (fold_0 val)</span>
+              <span className="selected-metric-label">R² (val)</span>
               <span className="selected-metric-value mono">
                 {sel?.val_r2 !== null && sel?.val_r2 !== undefined ? sel.val_r2.toFixed(6) : '—'}
               </span>
@@ -207,7 +268,11 @@ export default function ResultsPage() {
               </span>
             </div>
             <div className="selected-metric-cell">
-              <span className="selected-metric-label">Обучение · Инф. b=1</span>
+              <span className="selected-metric-label">Δполосы / ΔTZ</span>
+              <span className="selected-metric-value mono">{edgeTzStr}</span>
+            </div>
+            <div className="selected-metric-cell">
+              <span className="selected-metric-label">Обуч. · Инф. b=1</span>
               <span className="selected-metric-value mono">
                 {trainTimeStr} · {benchStr}
               </span>
@@ -219,7 +284,7 @@ export default function ResultsPage() {
             <div className="selected-metric-cell">
               <span className="selected-metric-label">Устройство</span>
               <span className="selected-metric-value mono" title={hardwareText}>
-                {hardwareText}
+                {hardwareLabel}
               </span>
             </div>
           </div>
@@ -267,6 +332,8 @@ export default function ResultsPage() {
         models={models}
         selectedModelId={activeModelId}
         onSelectModel={handleSelectModel}
+        onToggleFavorite={handleToggleFavorite}
+        isUpdatingFavorite={favoriteMutation.isPending}
         onClose={() => setIsSelectorOpen(false)}
       />
 

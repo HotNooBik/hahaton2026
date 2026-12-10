@@ -243,6 +243,7 @@ models/**/*.npz
 models/**/*.npy
 models/**/*.h5
 models/**/*.bin
+models/.favorite_model.json
 
 # Frontend (Vite + React + TS)
 frontend/node_modules/

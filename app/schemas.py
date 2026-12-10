@@ -74,6 +74,13 @@ class PredictSweepRequest(PredictRequest):
     radius_steps: int | None = Field(default=None, ge=1, le=400)
 
 
+class FavoriteModelRequest(BaseModel):
+    model_id: str | None = Field(
+        default=None,
+        description="ID избранной модели по умолчанию, либо null для сброса к лучшей по R².",
+    )
+
+
 class TransmissionZeroPoint(BaseModel):
     freq_ghz: float
     depth_db: float

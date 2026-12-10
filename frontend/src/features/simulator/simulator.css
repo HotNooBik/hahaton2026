@@ -222,8 +222,10 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  width: 28px;
   min-width: 28px;
-  padding: 4px 7px;
+  height: 28px;
+  padding: 0;
 }
 
 .param-group-pills {

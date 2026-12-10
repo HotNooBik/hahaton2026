@@ -1,6 +1,10 @@
+import { useState } from 'react';
+
+import { useSetFavoriteModel } from '@/api/queries';
 import type { ModelEntry } from '@/api/types';
-import { formatModelOptionLabel } from '@/domain/formatting';
+import { ModelSelectorModal } from '@/components/models/ModelSelectorModal';
 import { useSimulatorStore } from '@/store/simulatorStore';
+import { useToastStore } from '@/store/toastStore';
 
 interface SimulatorToolbarProps {
   models: ModelEntry[];
@@ -8,57 +12,126 @@ interface SimulatorToolbarProps {
   onReloadModels: () => void;
 }
 
+type PickerMode = 'primary' | 'compare' | null;
+
 export function SimulatorToolbar({ models, isReloading, onReloadModels }: SimulatorToolbarProps) {
+  const [pickerMode, setPickerMode] = useState<PickerMode>(null);
+
   const selectedModelId = useSimulatorStore((s) => s.selectedModelId);
   const compareModelId = useSimulatorStore((s) => s.compareModelId);
   const setSelectedModelId = useSimulatorStore((s) => s.setSelectedModelId);
   const setCompareModelId = useSimulatorStore((s) => s.setCompareModelId);
 
-  return (
-    <div className="row-wrap" style={{ gap: 6 }}>
-      <label className="muted" htmlFor="modelSelect" style={{ fontSize: 12 }}>
-        Модель:
-      </label>
-      <select
-        id="modelSelect"
-        className="toolbar-select"
-        value={selectedModelId ?? ''}
-        onChange={(e) => setSelectedModelId(e.target.value || null)}
-      >
-        {!models.length ? <option value="">Загрузка моделей…</option> : null}
-        {models.map((m) => (
-          <option key={m.model_id} value={m.model_id}>
-            {formatModelOptionLabel(m)}
-          </option>
-        ))}
-      </select>
+  const favoriteMutation = useSetFavoriteModel();
 
-      <label className="muted" htmlFor="compareModelSelect" style={{ fontSize: 12 }}>
-        Сравнить:
-      </label>
-      <select
-        id="compareModelSelect"
-        className="toolbar-select"
-        value={compareModelId}
-        onChange={(e) => setCompareModelId(e.target.value)}
+  const activeModel = models.find((m) => m.model_id === selectedModelId) ?? models[0] ?? null;
+  const compareModel = compareModelId
+    ? (models.find((m) => m.model_id === compareModelId) ?? null)
+    : null;
+
+  const handleToggleFavorite = (nextFavId: string | null) => {
+    favoriteMutation.mutate(nextFavId, {
+      onSuccess: (res) => {
+        if (res.favorite_model_id) {
+          useToastStore
+            .getState()
+            .notify('success', 'Избранная модель сохранена', `${res.favorite_model_id} · открывается по умолчанию`, 2600);
+        } else {
+          useToastStore
+            .getState()
+            .notify('success', 'Избранная модель сброшена', `По умолчанию лучшая по R² (${res.best_model_id})`, 2600);
+        }
+      },
+      onError: (err) =>
+        useToastStore
+          .getState()
+          .notify('error', 'Не удалось обновить избранную модель', err instanceof Error ? err.message : undefined),
+    });
+  };
+
+  return (
+    <div className="row-wrap" style={{ gap: 8 }}>
+      <span className="muted" style={{ fontSize: 12 }}>
+        Модель:
+      </span>
+      <button
+        type="button"
+        className="toolbar-model-btn"
+        disabled={!models.length}
+        onClick={() => setPickerMode('primary')}
+        title={activeModel ? `${activeModel.display_name} (${activeModel.model_id})` : 'Выбрать модель'}
       >
-        <option value="">— без сравнения —</option>
-        {models.map((m) => (
-          <option key={m.model_id} value={m.model_id}>
-            {formatModelOptionLabel(m)}
-          </option>
-        ))}
-      </select>
+        <span className="toolbar-model-btn-text">
+          {activeModel?.is_favorite ? <span className="toolbar-model-btn-star">★</span> : null}
+          <span>{activeModel ? activeModel.display_name : 'Загрузка моделей…'}</span>
+        </span>
+        <span className="toolbar-model-btn-caret" aria-hidden="true">
+          ▾
+        </span>
+      </button>
+
+      <span className="muted" style={{ fontSize: 12 }}>
+        Сравнить:
+      </span>
+      <div className="row-wrap" style={{ gap: 4 }}>
+        <button
+          type="button"
+          className="toolbar-model-btn"
+          disabled={!models.length}
+          onClick={() => setPickerMode('compare')}
+          title={compareModel ? `${compareModel.display_name} (${compareModel.model_id})` : 'Выбрать модель для сравнения'}
+        >
+          <span className={`toolbar-model-btn-text${!compareModel ? ' muted' : ''}`}>
+            {compareModel ? compareModel.display_name : '— без сравнения —'}
+          </span>
+          <span className="toolbar-model-btn-caret" aria-hidden="true">
+            ▾
+          </span>
+        </button>
+
+        {compareModelId ? (
+          <button
+            type="button"
+            className="toolbar-clear-btn"
+            onClick={() => setCompareModelId('')}
+            title="Убрать сравнение"
+            aria-label="Убрать модель для сравнения"
+          >
+            ✕
+          </button>
+        ) : null}
+      </div>
 
       <button
         type="button"
-        className="btn btn-sm"
+        className="btn"
         disabled={isReloading}
         onClick={onReloadModels}
         title="Пересканировать папку models/"
       >
         {isReloading ? '↻ …' : '↻ Обновить'}
       </button>
+
+      <ModelSelectorModal
+        isOpen={pickerMode !== null}
+        title={pickerMode === 'compare' ? 'Сравнить с моделью' : 'Выбор модели'}
+        models={models}
+        selectedModelId={pickerMode === 'compare' ? compareModelId || null : selectedModelId}
+        primaryModelId={pickerMode === 'compare' ? selectedModelId : null}
+        allowClear={pickerMode === 'compare' && Boolean(compareModelId)}
+        clearLabel="Убрать сравнение"
+        onClear={() => setCompareModelId('')}
+        onSelectModel={(mid) => {
+          if (pickerMode === 'compare') {
+            setCompareModelId(mid);
+          } else {
+            setSelectedModelId(mid);
+          }
+        }}
+        onToggleFavorite={handleToggleFavorite}
+        isUpdatingFavorite={favoriteMutation.isPending}
+        onClose={() => setPickerMode(null)}
+      />
     </div>
   );
 }

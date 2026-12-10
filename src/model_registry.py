@@ -26,6 +26,8 @@ from src.model_interface import BaseSurrogateModel  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
+FAVORITE_MODEL_FILENAME = ".favorite_model.json"
+
 
 def _safe_pkg_name(model_id: str) -> str:
     cleaned = re.sub(r"[^a-zA-Z0-9_]", "_", model_id)
@@ -175,6 +177,8 @@ class ModelRegistry:
         self._model_card_cache: dict[str, str | None] = {}
         self._last_scan_ts: float = 0.0
         self._version: str = ""
+        self._favorite_model_id: str | None = None
+        self._favorite_file_sig: tuple[bool, int, int] = (False, 0, 0)
         self.sync(force=True)
 
     @property
@@ -243,7 +247,43 @@ class ModelRegistry:
             "verdict": verdict,
             "inference_benchmarks": benchmarks,
             "is_best": False,
+            "is_favorite": False,
         }
+
+    def _favorite_path(self) -> Path:
+        return self.models_dir / FAVORITE_MODEL_FILENAME
+
+    def _read_favorite_file(self) -> tuple[str | None, tuple[bool, int, int]]:
+        fav_path = self._favorite_path()
+        try:
+            st = fav_path.stat()
+        except OSError:
+            return None, (False, 0, 0)
+        sig = (True, st.st_mtime_ns, st.st_size)
+        data = _safe_read_json(fav_path)
+        if not data:
+            return None, sig
+        raw_id = data.get("model_id")
+        if isinstance(raw_id, str) and raw_id.strip():
+            return raw_id.strip(), sig
+        return None, sig
+
+    def _apply_best_flags_locked(self) -> None:
+        active_fav = self._favorite_model_id if self._favorite_model_id in self._entries else None
+        r2_best_id: str | None = None
+        for mid, entry in self._entries.items():
+            if entry["is_evaluated"]:
+                r2_best_id = mid
+                break
+        if r2_best_id is None and self._entries:
+            r2_best_id = next(iter(self._entries))
+
+        effective_best_id = active_fav if active_fav is not None else r2_best_id
+        for mid, item in self._entries.items():
+            item["is_favorite"] = mid == active_fav
+            item["is_best"] = mid == effective_best_id
+
+        self._version = _short_hash((sorted(self._dir_fingerprints.items()), active_fav))
 
     def sync(self, force: bool = False) -> bool:
         """Incrementally rescan models/ if min_scan_interval_sec elapsed or force=True.
@@ -255,6 +295,8 @@ class ModelRegistry:
             if not force and self._last_scan_ts > 0.0 and (now - self._last_scan_ts) < self.min_scan_interval_sec:
                 return False
 
+            fav_id, fav_sig = self._read_favorite_file()
+
             if not self.models_dir.exists():
                 had_entries = bool(self._entries or self._dir_fingerprints)
                 self._entries.clear()
@@ -265,7 +307,9 @@ class ModelRegistry:
                 self._model_card_cache.clear()
                 self._dir_fingerprints.clear()
                 self._parsed_by_dir.clear()
-                self._version = _short_hash(())
+                self._favorite_model_id = fav_id
+                self._favorite_file_sig = fav_sig
+                self._version = _short_hash(((), None))
                 self._last_scan_ts = now
                 return had_entries or force
 
@@ -288,8 +332,14 @@ class ModelRegistry:
             }
 
             if not force and new_fingerprints == self._dir_fingerprints:
-                self._last_scan_ts = now
-                return False
+                if fav_sig == self._favorite_file_sig:
+                    self._last_scan_ts = now
+                    return False
+                self._favorite_model_id = fav_id
+                self._favorite_file_sig = fav_sig
+                self._apply_best_flags_locked()
+                self._last_scan_ts = time.monotonic()
+                return True
 
             old_names = set(self._dir_fingerprints.keys())
             new_names = set(new_fingerprints.keys())
@@ -323,9 +373,6 @@ class ModelRegistry:
                 )
 
             raw_entries = [dict(self._parsed_by_dir[name]) for name in sorted(new_names)]
-            for item in raw_entries:
-                item["is_best"] = False
-
             raw_entries.sort(
                 key=lambda e: (
                     1 if e["is_evaluated"] and e["val_r2"] is not None else 0,
@@ -333,14 +380,12 @@ class ModelRegistry:
                 ),
                 reverse=True,
             )
-            for item in raw_entries:
-                if item["is_evaluated"]:
-                    item["is_best"] = True
-                    break
 
             self._entries = {item["model_id"]: item for item in raw_entries}
+            self._favorite_model_id = fav_id
+            self._favorite_file_sig = fav_sig
             self._dir_fingerprints = new_fingerprints
-            self._version = _short_hash(sorted(new_fingerprints.items()))
+            self._apply_best_flags_locked()
             self._last_scan_ts = time.monotonic()
 
             if added_dirs or changed_dirs or removed_dirs:
@@ -382,6 +427,39 @@ class ModelRegistry:
                 if entry["is_best"]:
                     return mid
             return next(iter(self._entries))
+
+    def get_favorite_model_id(self) -> str | None:
+        with self._lock:
+            if self._favorite_model_id and self._favorite_model_id in self._entries:
+                return self._favorite_model_id
+            return None
+
+    def set_favorite_model_id(self, model_id: str | None) -> str | None:
+        with self._lock:
+            normalized = model_id.strip() if isinstance(model_id, str) and model_id.strip() else None
+            if normalized is not None and normalized not in self._entries:
+                self.sync(force=True)
+                if normalized not in self._entries:
+                    raise KeyError(f"Unknown model_id: {normalized}")
+
+            fav_path = self._favorite_path()
+            if normalized is None:
+                fav_path.unlink(missing_ok=True)
+            else:
+                self.models_dir.mkdir(parents=True, exist_ok=True)
+                tmp_path = fav_path.with_name(f"{FAVORITE_MODEL_FILENAME}.tmp")
+                tmp_path.write_text(
+                    json.dumps({"model_id": normalized}, ensure_ascii=False, indent=2) + "\n",
+                    encoding="utf-8",
+                )
+                os.replace(tmp_path, fav_path)
+
+            fav_id, fav_sig = self._read_favorite_file()
+            self._favorite_model_id = fav_id
+            self._favorite_file_sig = fav_sig
+            self._apply_best_flags_locked()
+            self._last_scan_ts = time.monotonic()
+            return self.get_favorite_model_id()
 
     def is_model_loaded(self, model_id: str) -> bool:
         with self._lock:

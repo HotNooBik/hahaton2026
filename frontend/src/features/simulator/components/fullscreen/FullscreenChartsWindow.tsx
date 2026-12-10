@@ -39,7 +39,7 @@ interface FullscreenChartsWindowProps {
 const MODE_OPTIONS: { id: ChartMode; label: string }[] = [
   { id: 'mag', label: 'АЧХ |S|' },
   { id: 'phase', label: 'ФЧХ ∠S' },
-  { id: 'both', label: 'Оба (прокрут)' },
+  { id: 'both', label: 'Оба' },
 ];
 
 const CARD_CHROME_PX = 82;
@@ -59,7 +59,7 @@ export const FullscreenChartsWindow = memo(function FullscreenChartsWindow({
   onMinimize,
   onToggleMaximize,
 }: FullscreenChartsWindowProps) {
-  const [mode, setMode] = useState<ChartMode>('both');
+  const [mode, setMode] = useState<ChartMode>('mag');
   const [showTzPanel, setShowTzPanel] = useState(false);
   const [availHeight, setAvailHeight] = useState(0);
 
@@ -163,7 +163,7 @@ export const FullscreenChartsWindow = memo(function FullscreenChartsWindow({
             <button
               type="button"
               className={`pill mono${showTzPanel ? ' active' : ''}`}
-              style={{ fontSize: 11, padding: '3px 8px' }}
+              style={{ fontSize: 11 }}
               onClick={() => setShowTzPanel((v) => !v)}
               title="Показать или скрыть список нулей передачи (TZ)"
             >

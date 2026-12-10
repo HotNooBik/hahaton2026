@@ -1,14 +1,24 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 
 import type { ModelEntry } from '@/api/types';
 import { Badge } from '@/components/ui/Badge';
 import { pickFirstBenchmark, verdictBadgeClass } from '@/domain/formatting';
 
+import './modelSelectorModal.css';
+
 interface ModelSelectorModalProps {
   isOpen: boolean;
+  title?: string;
   models: ModelEntry[];
   selectedModelId: string | null;
+  primaryModelId?: string | null;
+  allowClear?: boolean;
+  clearLabel?: string;
   onSelectModel: (modelId: string) => void;
+  onClear?: () => void;
+  onToggleFavorite: (modelId: string | null) => void;
+  isUpdatingFavorite?: boolean;
   onClose: () => void;
 }
 
@@ -52,6 +62,7 @@ const KNOWN_LABELS: Record<string, string> = {
   train_time_sec: 'Обучение (с)',
   n_params: 'Параметры',
   is_best: 'Лучшая',
+  is_favorite: 'Избранная',
   is_evaluated: 'Оценена',
   has_history: 'Есть history',
   has_model_card: 'Есть карточка',
@@ -64,6 +75,72 @@ const KNOWN_LABELS: Record<string, string> = {
   'benchmark.batch1_ms': 'Инф. b=1 (мс)',
   'benchmark.device': 'Устройство инф.',
 };
+
+const KNOWN_DESCRIPTIONS: Record<string, string> = {
+  author: 'Автор или команда, обучившая данную суррогатную модель.',
+  model_type: 'Семейство модели: neural (нейросеть), hybrid (физика + ML), classical и др.',
+  architecture: 'Архитектура модели, состав блоков, число слоёв или метод разложения.',
+  val_r2: 'Комплексный коэффициент детерминации R² по S-параметрам на fold_0 val (ближе к 1 — точнее).',
+  val_magnitude_mae: 'Средняя абсолютная ошибка по модулю |S| на fold_0 val (меньше — лучше).',
+  sse_median: 'Медиана суммы квадратов ошибок (SSE) по всем точкам S-параметров на валидации.',
+  sse_p95: '95-й перцентиль SSE — отражает точность предсказания на сложных примерах фильтра.',
+  sse_max: 'Максимальный SSE среди всех примеров валидационной выборки.',
+  max_sigma_max: 'Наибольшее сингулярное число σ_max предсказанной матрицы S (проверка пассивности ≤ 1.005).',
+  passband_edge_median_mhz: 'Медианная ошибка по частоте границ полосы пропускания (−20 дБ), МГц.',
+  tz_median_mismatch_mhz: 'Медианный сдвиг частот нулей передачи (TZ) относительно EM-расчёта, МГц.',
+  'hardware.gpu_name': 'GPU или CPU, на котором выполнялось обучение модели.',
+  train_time_sec: 'Суммарная длительность обучения модели, сек.',
+  'benchmark.batch1_ms': 'Время одиночного инференса (batch=1) и вычислительное устройство.',
+  'verdict.status': 'Итоговый статус прохождения проверок (GO, DEBUG, NO-GO, PENDING).',
+  n_params: 'Общее число обучаемых параметров или коэффициентов модели.',
+  fold: 'Фолд кросс-валидации, на котором выполнена оценка.',
+  seed: 'Фиксированный random seed обучения.',
+  created_at: 'Дата и время регистрации или обучения модели.',
+};
+
+function getFieldDescription(key: string): string {
+  const known = KNOWN_DESCRIPTIONS[key];
+  if (known) return known;
+  if (key.startsWith('extra.')) {
+    return `Дополнительное поле «${key.slice(6)}» из метаданных train_meta.json (extra).`;
+  }
+  return `Пользовательское поле метаданных модели (${key}).`;
+}
+
+const HIDDEN_COLS_STORAGE_KEY = 'model_selector_hidden_cols';
+
+function readHiddenCols(): string[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(HIDDEN_COLS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      return parsed.filter((x): x is string => typeof x === 'string');
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return [];
+}
+
+function writeHiddenCols(cols: string[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(HIDDEN_COLS_STORAGE_KEY, JSON.stringify(cols));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+interface TableColumnDef {
+  key: string;
+  headerLabel: string;
+  label: string;
+  description: string;
+  rangeHint?: string;
+  renderCell: (row: ExtractedModelRow) => ReactNode;
+}
 
 const CORE_COLUMN_KEYS = new Set([
   'model_id',
@@ -219,7 +296,7 @@ function formatCellScalar(val: ScalarValue | undefined, key: string): string {
 }
 
 function defaultSortDirForField(key: string): SortDirection {
-  if (key === 'val_r2' || key === 'is_best') return 'desc';
+  if (key === 'val_r2' || key === 'is_best' || key === 'is_favorite') return 'desc';
   return 'asc';
 }
 
@@ -229,6 +306,7 @@ const HIDDEN_EXTRA_COLUMNS = new Set([
   'has_history',
   'has_model_card',
   'is_best',
+  'is_favorite',
   'is_evaluated',
 ]);
 
@@ -240,17 +318,55 @@ function FilterFunnelIcon() {
   );
 }
 
+function ColumnsIcon() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="3" y="4" width="18" height="16" rx="2" />
+      <line x1="9" y1="4" x2="9" y2="20" />
+      <line x1="15" y1="4" x2="15" y2="20" />
+    </svg>
+  );
+}
+
+function StarIcon({ filled }: { filled: boolean }) {
+  return (
+    <svg
+      width="16"
+      height="16"
+      viewBox="0 0 24 24"
+      fill={filled ? 'currentColor' : 'none'}
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
+    </svg>
+  );
+}
+
 export function ModelSelectorModal({
   isOpen,
+  title = 'Выбор модели',
   models,
   selectedModelId,
+  primaryModelId = null,
+  allowClear = false,
+  clearLabel = 'Без сравнения',
   onSelectModel,
+  onClear,
+  onToggleFavorite,
+  isUpdatingFavorite = false,
   onClose,
 }: ModelSelectorModalProps) {
   const [searchText, setSearchText] = useState('');
   const [catFilters, setCatFilters] = useState<Record<string, string>>({});
   const [numFilters, setNumFilters] = useState<Record<string, { min: string; max: string }>>({});
   const [showFilters, setShowFilters] = useState(false);
+  const [showColumnsPanel, setShowColumnsPanel] = useState(false);
+  const [hoveredColKey, setHoveredColKey] = useState<string | null>(null);
+  const [hiddenCols, setHiddenCols] = useState<string[]>(readHiddenCols);
   const [showNumericPanel, setShowNumericPanel] = useState(false);
   const [sortBy, setSortBy] = useState<string>('val_r2');
   const [sortDir, setSortDir] = useState<SortDirection>('desc');
@@ -344,6 +460,197 @@ export function ModelSelectorModal({
     if (discoveredFields.some((f) => f.key === sortBy)) return sortBy;
     return discoveredFields[0]?.key ?? 'model_id';
   }, [sortBy, discoveredFields]);
+
+  const allColumns = useMemo<TableColumnDef[]>(() => {
+    const fieldMetaMap = new Map(discoveredFields.map((f) => [f.key, f]));
+    const rangeHintFor = (key: string): string | undefined => {
+      const meta = fieldMetaMap.get(key);
+      if (meta && meta.kind === 'numeric' && meta.min !== null && meta.max !== null) {
+        return `${formatCellScalar(meta.min, key)} … ${formatCellScalar(meta.max, key)}`;
+      }
+      return undefined;
+    };
+
+    const coreDefs: TableColumnDef[] = [
+      {
+        key: 'author',
+        headerLabel: 'Автор',
+        label: 'Автор',
+        description: getFieldDescription('author'),
+        renderCell: ({ model: m }) => m.author,
+      },
+      {
+        key: 'model_type',
+        headerLabel: 'Тип',
+        label: 'Тип',
+        description: getFieldDescription('model_type'),
+        renderCell: ({ model: m }) => <Badge>{m.model_type}</Badge>,
+      },
+      {
+        key: 'architecture',
+        headerLabel: 'Архитектура',
+        label: 'Архитектура',
+        description: getFieldDescription('architecture'),
+        renderCell: ({ model: m }) => (
+          <span className="mono" style={{ fontSize: 11.5 }}>
+            {m.architecture}
+          </span>
+        ),
+      },
+      {
+        key: 'val_r2',
+        headerLabel: 'R²',
+        label: 'R²',
+        description: getFieldDescription('val_r2'),
+        rangeHint: rangeHintFor('val_r2'),
+        renderCell: ({ fields }) => <b className="mono">{formatCellScalar(fields['val_r2'], 'val_r2')}</b>,
+      },
+      {
+        key: 'val_magnitude_mae',
+        headerLabel: 'Mag MAE',
+        label: 'Mag MAE',
+        description: getFieldDescription('val_magnitude_mae'),
+        rangeHint: rangeHintFor('val_magnitude_mae'),
+        renderCell: ({ fields }) => (
+          <b className="mono">{formatCellScalar(fields['val_magnitude_mae'], 'val_magnitude_mae')}</b>
+        ),
+      },
+      {
+        key: 'sse_median',
+        headerLabel: 'SSE мед.',
+        label: 'SSE медиана',
+        description: getFieldDescription('sse_median'),
+        rangeHint: rangeHintFor('sse_median'),
+        renderCell: ({ fields }) => (
+          <span className="mono">{formatCellScalar(fields['sse_median'], 'sse_median')}</span>
+        ),
+      },
+      {
+        key: 'sse_p95',
+        headerLabel: 'SSE p95',
+        label: 'SSE p95',
+        description: getFieldDescription('sse_p95'),
+        rangeHint: rangeHintFor('sse_p95'),
+        renderCell: ({ fields }) => (
+          <span className="mono">{formatCellScalar(fields['sse_p95'], 'sse_p95')}</span>
+        ),
+      },
+      {
+        key: 'max_sigma_max',
+        headerLabel: 'max σ_max',
+        label: 'max σ_max',
+        description: getFieldDescription('max_sigma_max'),
+        rangeHint: rangeHintFor('max_sigma_max'),
+        renderCell: ({ fields }) => (
+          <span className="mono">{formatCellScalar(fields['max_sigma_max'], 'max_sigma_max')}</span>
+        ),
+      },
+      {
+        key: 'tz_median_mismatch_mhz',
+        headerLabel: 'ΔTZ (МГц)',
+        label: 'ΔTZ (МГц)',
+        description: getFieldDescription('tz_median_mismatch_mhz'),
+        rangeHint: rangeHintFor('tz_median_mismatch_mhz'),
+        renderCell: ({ fields }) => (
+          <span className="mono">
+            {formatCellScalar(fields['tz_median_mismatch_mhz'], 'tz_median_mismatch_mhz')}
+          </span>
+        ),
+      },
+      {
+        key: 'hardware.gpu_name',
+        headerLabel: 'Устройство',
+        label: 'Устройство (GPU/CPU)',
+        description: getFieldDescription('hardware.gpu_name'),
+        renderCell: ({ model: m }) => (
+          <span className="mono" style={{ fontSize: 11 }}>
+            {m.hardware?.gpu_name || m.hardware?.cpu_model || 'CPU'}
+          </span>
+        ),
+      },
+      {
+        key: 'train_time_sec',
+        headerLabel: 'Обуч. (с)',
+        label: 'Обучение (с)',
+        description: getFieldDescription('train_time_sec'),
+        rangeHint: rangeHintFor('train_time_sec'),
+        renderCell: ({ fields }) => (
+          <span className="mono">{formatCellScalar(fields['train_time_sec'], 'train_time_sec')}</span>
+        ),
+      },
+      {
+        key: 'benchmark.batch1_ms',
+        headerLabel: 'Инф. b=1 (мс)',
+        label: 'Инф. b=1 (мс)',
+        description: getFieldDescription('benchmark.batch1_ms'),
+        rangeHint: rangeHintFor('benchmark.batch1_ms'),
+        renderCell: ({ model: m }) => {
+          const bench = pickFirstBenchmark(m);
+          return (
+            <span className="mono">
+              {bench ? `${bench.batch1_ms.toFixed(3)} (${bench.device})` : '—'}
+            </span>
+          );
+        },
+      },
+      {
+        key: 'verdict.status',
+        headerLabel: 'Статус',
+        label: 'Статус',
+        description: getFieldDescription('verdict.status'),
+        renderCell: ({ model: m }) => {
+          const status = m.verdict?.status ?? 'PENDING';
+          return <Badge className={verdictBadgeClass(status)}>{status}</Badge>;
+        },
+      },
+    ];
+
+    const customDefs: TableColumnDef[] = customColumnFields.map((col) => ({
+      key: col.key,
+      headerLabel: col.label,
+      label: col.label,
+      description: getFieldDescription(col.key),
+      rangeHint: rangeHintFor(col.key),
+      renderCell: ({ fields }) => (
+        <span className="mono">{formatCellScalar(fields[col.key], col.key)}</span>
+      ),
+    }));
+
+    return [...coreDefs, ...customDefs];
+  }, [discoveredFields, customColumnFields]);
+
+  const hiddenSet = useMemo(() => new Set(hiddenCols), [hiddenCols]);
+  const visibleColumns = useMemo(
+    () => allColumns.filter((col) => !hiddenSet.has(col.key)),
+    [allColumns, hiddenSet],
+  );
+  const hiddenVisibleCount = useMemo(
+    () => allColumns.filter((col) => hiddenSet.has(col.key)).length,
+    [allColumns, hiddenSet],
+  );
+  const hoveredCol = useMemo(
+    () => (hoveredColKey ? (allColumns.find((col) => col.key === hoveredColKey) ?? null) : null),
+    [allColumns, hoveredColKey],
+  );
+
+  const toggleColumn = (key: string) => {
+    setHiddenCols((prev) => {
+      const next = prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key];
+      writeHiddenCols(next);
+      return next;
+    });
+  };
+
+  const showAllColumns = () => {
+    writeHiddenCols([]);
+    setHiddenCols([]);
+  };
+
+  const hideAllColumns = () => {
+    const allKeys = allColumns.map((col) => col.key);
+    writeHiddenCols(allKeys);
+    setHiddenCols(allKeys);
+  };
 
   const filteredAndSortedRows = useMemo(() => {
     const q = searchText.trim().toLowerCase();
@@ -441,14 +748,14 @@ export function ModelSelectorModal({
     return <span className="sort-indicator">{sortDir === 'asc' ? '▲' : '▼'}</span>;
   };
 
-  if (!isOpen) return null;
+  if (!isOpen || typeof document === 'undefined') return null;
 
-  return (
+  return createPortal(
     <div
       className="results-modal-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-label="Выбор модели"
+      aria-label={title}
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -456,14 +763,28 @@ export function ModelSelectorModal({
       <div className="results-modal results-modal-selector">
         <div className="results-modal-header">
           <div>
-            <h2 className="results-modal-title">Выбор модели</h2>
+            <h2 className="results-modal-title">{title}</h2>
             <div className="results-modal-subtitle">
-              Показано {filteredAndSortedRows.length} из {models.length} · Клик по колонке сортирует, по строке — выбирает модель
+              Показано {filteredAndSortedRows.length} из {models.length} · ★ задаёт модель по умолчанию · Клик по строке выбирает модель
             </div>
           </div>
-          <button type="button" className="btn btn-sm" onClick={onClose}>
-            ✕ Закрыть
-          </button>
+          <div className="row-wrap" style={{ gap: 8 }}>
+            {allowClear && onClear ? (
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => {
+                  onClear();
+                  onClose();
+                }}
+              >
+                {clearLabel}
+              </button>
+            ) : null}
+            <button type="button" className="btn btn-sm" onClick={onClose}>
+              ✕ Закрыть
+            </button>
+          </div>
         </div>
 
         <div className="results-modal-body">
@@ -484,7 +805,13 @@ export function ModelSelectorModal({
                 aria-label="Фильтры моделей"
                 aria-expanded={showFilters}
                 title="Фильтры"
-                onClick={() => setShowFilters((v) => !v)}
+                onClick={() =>
+                  setShowFilters((v) => {
+                    const next = !v;
+                    if (next) setShowColumnsPanel(false);
+                    return next;
+                  })
+                }
               >
                 <FilterFunnelIcon />
                 {activeDrawerFilterCount > 0 ? (
@@ -492,13 +819,107 @@ export function ModelSelectorModal({
                 ) : null}
               </button>
 
+              <button
+                type="button"
+                className={`filter-icon-btn${showColumnsPanel ? ' active' : ''}${hiddenVisibleCount > 0 ? ' has-active' : ''}`}
+                aria-label="Настройка видимых столбцов"
+                aria-expanded={showColumnsPanel}
+                title="Столбцы таблицы (показать / скрыть)"
+                onClick={() =>
+                  setShowColumnsPanel((v) => {
+                    const next = !v;
+                    if (next) setShowFilters(false);
+                    return next;
+                  })
+                }
+              >
+                <ColumnsIcon />
+                {hiddenVisibleCount > 0 ? (
+                  <span className="filter-icon-badge mono">−{hiddenVisibleCount}</span>
+                ) : null}
+              </button>
+
               {hasActiveFilters ? (
-                <button type="button" className="btn btn-sm" onClick={handleResetFilters}>
+                <button type="button" className="btn" onClick={handleResetFilters}>
                   Сбросить
                 </button>
               ) : null}
             </div>
           </div>
+
+          {showColumnsPanel ? (
+            <div className="selector-columns-drawer">
+              <div className="selector-columns-layout">
+                <div className="selector-columns-list-pane">
+                  <div className="selector-columns-header">
+                    <span className="selector-columns-title">
+                      Столбцы таблицы ({visibleColumns.length} из {allColumns.length})
+                    </span>
+                    <div className="row-wrap" style={{ gap: 6 }}>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        disabled={hiddenVisibleCount === 0}
+                        onClick={showAllColumns}
+                      >
+                        Показать все
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        disabled={visibleColumns.length === 0}
+                        onClick={hideAllColumns}
+                      >
+                        Убрать все
+                      </button>
+                    </div>
+                  </div>
+
+                  <div
+                    className="selector-columns-grid"
+                    onMouseLeave={() => setHoveredColKey(null)}
+                  >
+                    {allColumns.map((col) => {
+                      const isHidden = hiddenSet.has(col.key);
+                      return (
+                        <button
+                          key={col.key}
+                          type="button"
+                          className={`selector-col-chip${isHidden ? ' is-hidden' : ''}`}
+                          aria-pressed={!isHidden}
+                          onMouseEnter={() => setHoveredColKey(col.key)}
+                          onFocus={() => setHoveredColKey(col.key)}
+                          onClick={() => toggleColumn(col.key)}
+                        >
+                          {col.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="selector-col-info-box" aria-live="polite">
+                  {hoveredCol ? (
+                    <>
+                      <div className="selector-col-info-head">
+                        <span className="selector-col-info-title">{hoveredCol.label}</span>
+                        <Badge>{hiddenSet.has(hoveredCol.key) ? 'Скрыт' : 'Показан'}</Badge>
+                      </div>
+                      <div className="selector-col-info-desc">{hoveredCol.description}</div>
+                      <div className="selector-col-info-meta mono">
+                        <span>{hoveredCol.key}</span>
+                        {hoveredCol.rangeHint ? <span>· диапазон: {hoveredCol.rangeHint}</span> : null}
+                      </div>
+                    </>
+                  ) : (
+                    <div className="muted" style={{ fontSize: 12, lineHeight: 1.4 }}>
+                      Наведите на параметр слева, чтобы увидеть описание столбца. Клик скрывает или возвращает столбец.
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          ) : null}
 
           {showFilters ? (
             <div className="selector-filters-drawer">
@@ -592,96 +1013,25 @@ export function ModelSelectorModal({
               <thead>
                 <tr>
                   <th
+                    className={`selector-fav-th sortable-th${effectiveSortBy === 'is_favorite' ? ' is-sorted' : ''}`}
+                    onClick={() => handleHeaderSort('is_favorite')}
+                    title="Избранная модель (открывается по умолчанию)"
+                  >
+                    ★{renderSortIcon('is_favorite')}
+                  </th>
+                  <th
                     className={`sortable-th${effectiveSortBy === 'model_id' ? ' is-sorted' : ''}`}
                     onClick={() => handleHeaderSort('model_id')}
                   >
                     Модель (ID){renderSortIcon('model_id')}
                   </th>
-                  <th
-                    className={`sortable-th${effectiveSortBy === 'author' ? ' is-sorted' : ''}`}
-                    onClick={() => handleHeaderSort('author')}
-                  >
-                    Автор{renderSortIcon('author')}
-                  </th>
-                  <th
-                    className={`sortable-th${effectiveSortBy === 'model_type' ? ' is-sorted' : ''}`}
-                    onClick={() => handleHeaderSort('model_type')}
-                  >
-                    Тип{renderSortIcon('model_type')}
-                  </th>
-                  <th
-                    className={`sortable-th${effectiveSortBy === 'architecture' ? ' is-sorted' : ''}`}
-                    onClick={() => handleHeaderSort('architecture')}
-                  >
-                    Архитектура{renderSortIcon('architecture')}
-                  </th>
-                  <th
-                    className={`sortable-th${effectiveSortBy === 'val_r2' ? ' is-sorted' : ''}`}
-                    onClick={() => handleHeaderSort('val_r2')}
-                  >
-                    R²{renderSortIcon('val_r2')}
-                  </th>
-                  <th
-                    className={`sortable-th${effectiveSortBy === 'val_magnitude_mae' ? ' is-sorted' : ''}`}
-                    onClick={() => handleHeaderSort('val_magnitude_mae')}
-                  >
-                    Mag MAE{renderSortIcon('val_magnitude_mae')}
-                  </th>
-                  <th
-                    className={`sortable-th${effectiveSortBy === 'sse_median' ? ' is-sorted' : ''}`}
-                    onClick={() => handleHeaderSort('sse_median')}
-                  >
-                    SSE мед.{renderSortIcon('sse_median')}
-                  </th>
-                  <th
-                    className={`sortable-th${effectiveSortBy === 'sse_p95' ? ' is-sorted' : ''}`}
-                    onClick={() => handleHeaderSort('sse_p95')}
-                  >
-                    SSE p95{renderSortIcon('sse_p95')}
-                  </th>
-                  <th
-                    className={`sortable-th${effectiveSortBy === 'max_sigma_max' ? ' is-sorted' : ''}`}
-                    onClick={() => handleHeaderSort('max_sigma_max')}
-                  >
-                    max σ_max{renderSortIcon('max_sigma_max')}
-                  </th>
-                  <th
-                    className={`sortable-th${effectiveSortBy === 'tz_median_mismatch_mhz' ? ' is-sorted' : ''}`}
-                    onClick={() => handleHeaderSort('tz_median_mismatch_mhz')}
-                  >
-                    ΔTZ (МГц){renderSortIcon('tz_median_mismatch_mhz')}
-                  </th>
-                  <th
-                    className={`sortable-th${effectiveSortBy === 'hardware.gpu_name' ? ' is-sorted' : ''}`}
-                    onClick={() => handleHeaderSort('hardware.gpu_name')}
-                  >
-                    Устройство{renderSortIcon('hardware.gpu_name')}
-                  </th>
-                  <th
-                    className={`sortable-th${effectiveSortBy === 'train_time_sec' ? ' is-sorted' : ''}`}
-                    onClick={() => handleHeaderSort('train_time_sec')}
-                  >
-                    Обуч. (с){renderSortIcon('train_time_sec')}
-                  </th>
-                  <th
-                    className={`sortable-th${effectiveSortBy === 'benchmark.batch1_ms' ? ' is-sorted' : ''}`}
-                    onClick={() => handleHeaderSort('benchmark.batch1_ms')}
-                  >
-                    Инф. b=1 (мс){renderSortIcon('benchmark.batch1_ms')}
-                  </th>
-                  <th
-                    className={`sortable-th${effectiveSortBy === 'verdict.status' ? ' is-sorted' : ''}`}
-                    onClick={() => handleHeaderSort('verdict.status')}
-                  >
-                    Статус{renderSortIcon('verdict.status')}
-                  </th>
-                  {customColumnFields.map((col) => (
+                  {visibleColumns.map((col) => (
                     <th
                       key={col.key}
                       className={`sortable-th${effectiveSortBy === col.key ? ' is-sorted' : ''}`}
                       onClick={() => handleHeaderSort(col.key)}
                     >
-                      {col.label}
+                      {col.headerLabel}
                       {renderSortIcon(col.key)}
                     </th>
                   ))}
@@ -690,15 +1040,16 @@ export function ModelSelectorModal({
               <tbody>
                 {filteredAndSortedRows.length === 0 ? (
                   <tr>
-                    <td colSpan={14 + customColumnFields.length} className="muted" style={{ textAlign: 'center', padding: 24 }}>
+                    <td colSpan={2 + visibleColumns.length} className="muted" style={{ textAlign: 'center', padding: 24 }}>
                       Ни одна модель не соответствует заданным фильтрам
                     </td>
                   </tr>
                 ) : (
-                  filteredAndSortedRows.map(({ model: m, fields }) => {
+                  filteredAndSortedRows.map((row) => {
+                    const { model: m } = row;
                     const isSelected = m.model_id === selectedModelId;
-                    const bench = pickFirstBenchmark(m);
-                    const status = m.verdict?.status ?? 'PENDING';
+                    const isPrimary = primaryModelId !== null && m.model_id === primaryModelId;
+                    const isFavorite = Boolean(m.is_favorite);
                     return (
                       <tr
                         key={m.model_id}
@@ -708,46 +1059,48 @@ export function ModelSelectorModal({
                           onClose();
                         }}
                       >
+                        <td
+                          className="selector-fav-cell"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                          }}
+                        >
+                          <button
+                            type="button"
+                            className={`model-star-btn${isFavorite ? ' is-favorite' : ''}`}
+                            disabled={isUpdatingFavorite}
+                            aria-pressed={isFavorite}
+                            aria-label={
+                              isFavorite
+                                ? `Убрать ${m.display_name} из избранного`
+                                : `Сделать ${m.display_name} избранной по умолчанию`
+                            }
+                            title={
+                              isFavorite
+                                ? 'Убрать из избранного (вернуть выбор лучшей по R²)'
+                                : 'Сделать избранной (открывается везде по умолчанию)'
+                            }
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onToggleFavorite(isFavorite ? null : m.model_id);
+                            }}
+                          >
+                            <StarIcon filled={isFavorite} />
+                          </button>
+                        </td>
                         <td className="mono">
-                          <b>{m.model_id}</b>
-                          {m.is_best ? ' ★' : ''}
+                          <div className="row-wrap" style={{ gap: 6 }}>
+                            <b>{m.model_id}</b>
+                            {isPrimary ? <Badge>Текущая</Badge> : null}
+                          </div>
                           {m.display_name && m.display_name !== m.model_id ? (
                             <div className="muted" style={{ fontSize: 11 }}>
                               {m.display_name}
                             </div>
                           ) : null}
                         </td>
-                        <td>{m.author}</td>
-                        <td>
-                          <Badge>{m.model_type}</Badge>
-                        </td>
-                        <td className="mono" style={{ fontSize: 11.5 }}>
-                          {m.architecture}
-                        </td>
-                        <td className="mono">
-                          <b>{formatCellScalar(fields['val_r2'], 'val_r2')}</b>
-                        </td>
-                        <td className="mono">
-                          <b>{formatCellScalar(fields['val_magnitude_mae'], 'val_magnitude_mae')}</b>
-                        </td>
-                        <td className="mono">{formatCellScalar(fields['sse_median'], 'sse_median')}</td>
-                        <td className="mono">{formatCellScalar(fields['sse_p95'], 'sse_p95')}</td>
-                        <td className="mono">{formatCellScalar(fields['max_sigma_max'], 'max_sigma_max')}</td>
-                        <td className="mono">
-                          {formatCellScalar(fields['tz_median_mismatch_mhz'], 'tz_median_mismatch_mhz')}
-                        </td>
-                        <td className="mono" style={{ fontSize: 11 }}>
-                          {m.hardware?.gpu_name || m.hardware?.cpu_model || 'CPU'}
-                        </td>
-                        <td className="mono">{formatCellScalar(fields['train_time_sec'], 'train_time_sec')}</td>
-                        <td className="mono">{bench ? `${bench.batch1_ms.toFixed(3)} (${bench.device})` : '—'}</td>
-                        <td>
-                          <Badge className={verdictBadgeClass(status)}>{status}</Badge>
-                        </td>
-                        {customColumnFields.map((col) => (
-                          <td key={col.key} className="mono">
-                            {formatCellScalar(fields[col.key], col.key)}
-                          </td>
+                        {visibleColumns.map((col) => (
+                          <td key={col.key}>{col.renderCell(row)}</td>
                         ))}
                       </tr>
                     );
@@ -758,6 +1111,7 @@ export function ModelSelectorModal({
           </div>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

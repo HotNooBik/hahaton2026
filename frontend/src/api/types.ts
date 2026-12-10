@@ -48,6 +48,7 @@ export interface ModelEntry {
   description: string;
   version: string | null;
   is_best: boolean;
+  is_favorite?: boolean;
   is_evaluated: boolean;
   has_history: boolean;
   has_model_card: boolean;
@@ -74,12 +75,18 @@ export interface ModelEntry {
 export interface ModelsResponse {
   version: string;
   best_model_id: string;
+  favorite_model_id?: string | null;
   models: ModelEntry[];
 }
 
 export interface ReloadModelsResponse extends ModelsResponse {
   status: string;
   count: number;
+}
+
+export interface FavoriteModelResponse extends ModelsResponse {
+  status: string;
+  favorite_model_id: string | null;
 }
 
 export interface AppConfig {
@@ -94,6 +101,7 @@ export interface AppConfig {
   f_ghz: number[];
   allow_test_eval: boolean;
   default_model_id: string;
+  favorite_model_id?: string | null;
   models_version: string;
   models: ModelEntry[];
 }
@@ -178,6 +186,7 @@ export interface PhysicsChecks {
 
 export interface TrainingSummary {
   best_model_id: string;
+  favorite_model_id?: string | null;
   selected_model_id: string;
   selected_model: ModelEntry;
   model_card_md: string | null;

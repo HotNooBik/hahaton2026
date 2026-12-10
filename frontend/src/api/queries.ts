@@ -2,7 +2,8 @@ import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClie
 
 import { ApiError } from './client';
 import { api } from './endpoints';
-import type { EvalSamplesQuery, EvalSplit } from './types';
+import type { AppConfig, EvalSamplesQuery, EvalSplit, ModelsResponse } from './types';
+import { useSimulatorStore } from '@/store/simulatorStore';
 
 export const queryKeys = {
   config: ['config'] as const,
@@ -43,6 +44,38 @@ export function useReloadModels() {
         queryClient.invalidateQueries({ queryKey: queryKeys.models }),
         queryClient.invalidateQueries({ queryKey: ['trainingSummary'] }),
         queryClient.invalidateQueries({ queryKey: ['evalSamples'] }),
+      ]);
+    },
+  });
+}
+
+export function useSetFavoriteModel() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (modelId: string | null) => api.setFavoriteModel(modelId),
+    onSuccess: async (res) => {
+      queryClient.setQueryData<ModelsResponse>(queryKeys.models, {
+        version: res.version,
+        best_model_id: res.best_model_id,
+        favorite_model_id: res.favorite_model_id,
+        models: res.models,
+      });
+      queryClient.setQueryData<AppConfig>(queryKeys.config, (prev) =>
+        prev
+          ? {
+              ...prev,
+              default_model_id: res.best_model_id,
+              favorite_model_id: res.favorite_model_id,
+              models_version: res.version,
+              models: res.models,
+            }
+          : prev,
+      );
+      useSimulatorStore.getState().setSelectedModelId(res.best_model_id);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.config }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.models }),
+        queryClient.invalidateQueries({ queryKey: ['trainingSummary'] }),
       ]);
     },
   });

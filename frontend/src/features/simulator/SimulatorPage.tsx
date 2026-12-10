@@ -279,7 +279,6 @@ export default function SimulatorPage() {
           title="Суррогатный 3D-симулятор 12-резонаторного СВЧ-фильтра (Кейс 01)"
           subtitle="Ku-диапазон 12.628–12.833 ГГц (2001 точка, f₀ = 12.73 ГГц) · 17 геометрических параметров"
           verdictStatus={verdictStatus}
-          modelName={activeModel?.display_name ?? null}
           rightSlot={
             <SimulatorToolbar
               models={models}

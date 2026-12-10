@@ -30,7 +30,7 @@ from app.config import (
     STATIC_DIR,
     TEMPLATES_DIR,
 )
-from app.schemas import ParameterMeta, PredictRequest, PredictResponse, PredictSweepRequest
+from app.schemas import FavoriteModelRequest, ParameterMeta, PredictRequest, PredictResponse, PredictSweepRequest
 from ml.reference import case01_reference as ref
 from src.inference import phase_deg_with_breaks, to_db_clipped
 from src.model_registry import ModelRegistry
@@ -227,6 +227,7 @@ def list_models(request: Request) -> dict[str, object]:
     return {
         "version": registry.version,
         "best_model_id": registry.get_best_model_id(),
+        "favorite_model_id": registry.get_favorite_model_id(),
         "models": registry.list_models(),
     }
 
@@ -242,7 +243,25 @@ def reload_models(request: Request) -> dict[str, object]:
         "version": registry.version,
         "count": len(models),
         "best_model_id": best_id,
+        "favorite_model_id": registry.get_favorite_model_id() if models else None,
         "models": models,
+    }
+
+
+@app.put("/api/models/favorite", tags=["models"])
+def set_favorite_model(request: Request, payload: FavoriteModelRequest) -> dict[str, object]:
+    registry: ModelRegistry = request.app.state.registry
+    registry.sync()
+    try:
+        fav_id = registry.set_favorite_model_id(payload.model_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=f"Модель '{payload.model_id}' не найдена в реестре models/.") from exc
+    return {
+        "status": "ok",
+        "version": registry.version,
+        "favorite_model_id": fav_id,
+        "best_model_id": registry.get_best_model_id(),
+        "models": registry.list_models(),
     }
 
 
@@ -280,6 +299,7 @@ def get_config(request: Request) -> dict[str, object]:
         "f_ghz": request.app.state.f_ghz,
         "allow_test_eval": ALLOW_TEST_EVAL,
         "default_model_id": best_id,
+        "favorite_model_id": registry.get_favorite_model_id(),
         "models_version": registry.version,
         "models": registry.list_models(),
         "model": {
@@ -844,6 +864,7 @@ def get_training_summary(
 
     return {
         "best_model_id": registry.get_best_model_id(),
+        "favorite_model_id": registry.get_favorite_model_id(),
         "selected_model_id": mid,
         "selected_model": selected_entry,
         "model_card_md": registry.get_model_card(mid),
