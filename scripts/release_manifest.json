@@ -1,0 +1,44 @@
+{
+  "repo": "HotNooBik/hahaton2026",
+  "tag": "v1.0-assets",
+  "generated_at": "2026-12-10T13:48:34.670153Z",
+  "best_model_id": "server_neurocm_tz_v3",
+  "models_included": [
+    "server_neurocm_tz_v3",
+    "server_neurocm_pod_tabm_v1",
+    "server_neurocm_tz_v2",
+    "alexander_neurocm_guarded_podref_v1",
+    "alexander_neurocm_tailcal_v1",
+    "server_tabm_v1",
+    "team_pca_mlp_ens_v1",
+    "server_plr_resnet_comp_v1",
+    "server_plr_resnet_mse_v1",
+    "alexander_pca_ridge_mlp_v1"
+  ],
+  "assets": {
+    "val_dataset": {
+      "filename": "val_dataset.npz",
+      "kind": "file",
+      "target": "artifacts/val_dataset.npz",
+      "size_bytes": 49166456,
+      "sha256": "0861569ace32d546f963e16b442df6973373afd98040d0c2413ca9aa82d26aa1",
+      "description": "Валидационная выборка fold_0 val (1000 примеров) для страницы результатов"
+    },
+    "best_model": {
+      "filename": "best_model_weights.tar.gz",
+      "kind": "tar.gz",
+      "target": ".",
+      "size_bytes": 60248172,
+      "sha256": "55cb74fadcb990e5b4f0c332ba45930cc6d89fe17f34a03f20c009e783887f3a",
+      "description": "Веса и предсказания лучшей модели (server_neurocm_tz_v3) для быстрого демо (--best-only)"
+    },
+    "all_models": {
+      "filename": "all_models_bundle.tar.gz",
+      "kind": "tar.gz",
+      "target": ".",
+      "size_bytes": 841781806,
+      "sha256": "7bebd4442999f605836d6e68dda7127e75b5b8b8472b2ccb213d402077c4b916",
+      "description": "Веса и предсказания всех 10 суррогатных моделей лидерборда"
+    }
+  }
+}

@@ -228,7 +228,11 @@ data/*
 artifacts/*
 !artifacts/.gitkeep
 !artifacts/splits.json
+!artifacts/fold0/
+artifacts/fold0/*
+!artifacts/fold0/svd_audit.json
 .publish.env
+release_assets/
 
 # Keep model source code (.py) and metadata (.json) in git; sync heavy binary weights via publish_model.py
 models/*/*.pt

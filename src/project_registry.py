@@ -337,6 +337,7 @@ class ProjectManager:
         val_data: dict[str, Any] | None = None
         splits_path = self.artifacts_dir / "splits.json"
         dataset_path = self.artifacts_dir / "dataset.npz"
+        val_dataset_path = self.artifacts_dir / "val_dataset.npz"
         if splits_path.exists() and dataset_path.exists():
             splits = json.loads(splits_path.read_text(encoding="utf-8"))
             val_idx = np.asarray(splits["folds"]["fold_0"]["val"], dtype=np.int64)
@@ -345,6 +346,19 @@ class ProjectManager:
                 X_val = ds["X"][val_idx].astype(np.float64)
                 S_val = ds["S"][val_idx]
                 val_filenames = [str(x) for x in ds["filenames"][val_idx]]
+            val_data = {
+                "f_hz": f_hz,
+                "f_ghz": (f_hz / 1e9).tolist(),
+                "X": X_val,
+                "S_true": S_val,
+                "filenames": val_filenames,
+            }
+        elif val_dataset_path.exists():
+            with np.load(val_dataset_path) as ds:
+                f_hz = ds["f_hz"].astype(np.float64)
+                X_val = ds["X"].astype(np.float64)
+                S_val = ds["S"]
+                val_filenames = [str(x) for x in ds["filenames"]]
             val_data = {
                 "f_hz": f_hz,
                 "f_ghz": (f_hz / 1e9).tolist(),

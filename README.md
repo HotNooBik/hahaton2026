@@ -29,6 +29,35 @@ hahaton2026/
 └── docker-compose.yml     # Локальный запуск веб-приложения
 ```
 
+## Быстрый старт после `git clone` (для жюри и локального запуска)
+
+Бинарные веса моделей и валидационная выборка не хранятся в git — они опубликованы в **GitHub Releases** и скачиваются одной командой (требуется только стандартный Python 3, без дополнительных зависимостей):
+
+```bash
+git clone https://github.com/HotNooBik/hahaton2026.git
+cd hahaton2026
+
+# Полный набор: все 10 суррогатных моделей лидерборда + 1000 валидационных примеров (~850 МБ)
+python3 scripts/download_assets.py
+
+# Или быстрый старт: только лучшая модель + 1000 валидационных примеров (~104 МБ)
+# python3 scripts/download_assets.py --best-only
+
+docker compose up -d --build
+```
+
+Скрипт [scripts/download_assets.py](scripts/download_assets.py) автоматически проверяет контрольные суммы SHA-256 по [scripts/release_manifest.json](scripts/release_manifest.json) и раскладывает веса в `models/` и компактную валидационную выборку в `artifacts/val_dataset.npz`. Если репозиторий приватный, передайте переменную `GITHUB_TOKEN`.
+
+### Как пересобрать и обновить ассеты в GitHub Releases (для команды)
+
+```bash
+# Упаковать веса всех моделей и компактный val_dataset.npz в release_assets/ + обновить scripts/release_manifest.json
+./.venv/bin/python scripts/pack_release_assets.py --tag v1.0-assets
+
+# Загрузить уже собранные файлы из release_assets/ в GitHub Release через API (либо вручную перетащить в Releases UI)
+GITHUB_TOKEN=<ваш_токен> ./.venv/bin/python scripts/pack_release_assets.py --tag v1.0-assets --upload-only
+```
+
 ## Запуск веб-приложения через Docker Compose
 
 ```bash
