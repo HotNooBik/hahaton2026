@@ -1,4 +1,13 @@
-import { Suspense, lazy, memo, useEffect, useRef, useState, type PointerEvent } from 'react';
+import {
+  Suspense,
+  lazy,
+  memo,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type PointerEvent,
+} from 'react';
 
 import type { PredictResponse } from '@/api/types';
 import { ErrorBoundary } from '@/components/layout/ErrorBoundary';
@@ -6,22 +15,39 @@ import { deltaCssClass, deltaCssColor, formatDeltaUm } from '@/domain/formatting
 import { useSimulatorStore } from '@/store/simulatorStore';
 
 import type { CameraPreset } from './Filter3DScene';
+import {
+  FullscreenWorkspace,
+  type FullscreenWorkspaceHandle,
+} from './fullscreen/FullscreenWorkspace';
 
 const Filter3DScene = lazy(() => import('./Filter3DScene'));
 
 interface Filter3DViewportProps {
   compact?: boolean;
   prediction?: PredictResponse | null;
+  comparePrediction?: PredictResponse | null;
+  isFetching?: boolean;
 }
 
-const PRESET_OPTIONS: { id: CameraPreset; label: string }[] = [
-  { id: 'iso', label: 'Изометрия' },
-  { id: 'top', label: 'Сверху' },
-  { id: 'side', label: 'Сбоку' },
-  { id: 'front', label: 'С торца' },
+const PRESET_OPTIONS: { id: CameraPreset; label: string; hotkey: string; code: string }[] = [
+  { id: 'iso', label: 'Изометрия', hotkey: '⇧1', code: 'Digit1' },
+  { id: 'top', label: 'Сверху', hotkey: '⇧2', code: 'Digit2' },
+  { id: 'side', label: 'Сбоку', hotkey: '⇧3', code: 'Digit3' },
+  { id: 'front', label: 'С торца', hotkey: '⇧4', code: 'Digit4' },
 ];
 
-const HoverTooltip = memo(function HoverTooltip({ pointerPos }: { pointerPos: { x: number; y: number } }) {
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  return target.isContentEditable;
+}
+
+const HoverTooltip = memo(function HoverTooltip({
+  pointerPos,
+}: {
+  pointerPos: { x: number; y: number };
+}) {
   const hoveredElement = useSimulatorStore((s) => s.hoveredElement);
   const paramName = hoveredElement?.paramName ?? '';
   const hoveredMeta = useSimulatorStore((s) =>
@@ -33,9 +59,12 @@ const HoverTooltip = memo(function HoverTooltip({ pointerPos }: { pointerPos: { 
   if (!hoveredElement) return null;
 
   const hoveredDelta = hoveredVal - hoveredBase;
-  const hoveredPct = hoveredMeta
-    ? Math.max(0, Math.min(100, ((hoveredVal - hoveredMeta.min_mm) / (hoveredMeta.max_mm - hoveredMeta.min_mm)) * 100))
-    : 50;
+  const span = hoveredMeta ? hoveredMeta.max_mm - hoveredMeta.min_mm : 0;
+  const hoveredPct =
+    hoveredMeta && span > 0
+      ? Math.max(0, Math.min(100, ((hoveredVal - hoveredMeta.min_mm) / span) * 100))
+      : 50;
+  const isOutOfBounds = Math.abs(hoveredDelta) > 0.050001;
 
   return (
     <div
@@ -68,6 +97,11 @@ const HoverTooltip = memo(function HoverTooltip({ pointerPos }: { pointerPos: { 
         <span className="muted">Отклонение Δ:</span>
         <span className={`mono ${deltaCssClass(hoveredDelta)}`} style={{ fontWeight: 700 }}>
           {formatDeltaUm(hoveredDelta)}
+          {isOutOfBounds ? (
+            <span className="fs-oob-pill" style={{ marginLeft: 5 }}>
+              вне ±50
+            </span>
+          ) : null}
         </span>
       </div>
 
@@ -88,88 +122,16 @@ const HoverTooltip = memo(function HoverTooltip({ pointerPos }: { pointerPos: { 
   );
 });
 
-const FullscreenInspector = memo(function FullscreenInspector({
-  prediction,
-}: {
-  prediction?: PredictResponse | null;
-}) {
-  const [inspectorOpen, setInspectorOpen] = useState(true);
-  const activeParam = useSimulatorStore((s) => s.activeParam);
-  const activeMeta = useSimulatorStore((s) => s.paramMetas.find((m) => m.name === activeParam));
-  const activeVal = useSimulatorStore((s) => s.params[activeParam] ?? activeMeta?.base_mm ?? 0);
-  const activeBase = useSimulatorStore((s) => s.base[activeParam] ?? activeMeta?.base_mm ?? activeVal);
-  const setParam = useSimulatorStore((s) => s.setParam);
-  const requestParamSweep = useSimulatorStore((s) => s.requestParamSweep);
-
-  const activeDelta = activeVal - activeBase;
-
-  return (
-    <div className="cad-fs-inspector">
-      <div className="row-wrap" style={{ justifyContent: 'space-between', marginBottom: inspectorOpen ? 8 : 0 }}>
-        <span className="mono" style={{ fontSize: 12, fontWeight: 650, color: 'var(--s21)' }}>
-          Инспектор: {activeParam}
-        </span>
-        <div className="row-wrap" style={{ gap: 6 }}>
-          {prediction ? (
-            <span className="badge mono" style={{ fontSize: 10.5 }}>
-              |S₂₁| {prediction.s21_f0_db.toFixed(2)} дБ · TZ {prediction.transmission_zeros.left.length}/
-              {prediction.transmission_zeros.right.length}
-            </span>
-          ) : null}
-          <button
-            type="button"
-            className="pill"
-            style={{ padding: '2px 7px', fontSize: 11 }}
-            onClick={() => setInspectorOpen((v) => !v)}
-          >
-            {inspectorOpen ? 'Свернуть' : 'Открыть'}
-          </button>
-        </div>
-      </div>
-
-      {inspectorOpen && activeMeta ? (
-        <div className="stack" style={{ gap: 6 }}>
-          <div className="muted" style={{ fontSize: 11 }}>
-            {activeMeta.label_ru}
-          </div>
-          <div className="row-wrap" style={{ justifyContent: 'space-between', fontSize: 12 }}>
-            <span className="mono">{activeVal.toFixed(4)} мм</span>
-            <span className={`mono ${deltaCssClass(activeDelta)}`}>{formatDeltaUm(activeDelta)}</span>
-          </div>
-          <input
-            type="range"
-            min={activeMeta.min_mm}
-            max={activeMeta.max_mm}
-            step={activeMeta.step_mm}
-            value={activeVal}
-            onPointerDown={() => requestParamSweep(activeParam)}
-            onFocus={() => requestParamSweep(activeParam)}
-            onChange={(e) => setParam(activeParam, parseFloat(e.target.value))}
-          />
-          <input
-            type="number"
-            min={activeMeta.min_mm}
-            max={activeMeta.max_mm}
-            step={activeMeta.step_mm}
-            value={activeVal.toFixed(4)}
-            onPointerDown={() => requestParamSweep(activeParam)}
-            onFocus={() => requestParamSweep(activeParam)}
-            onChange={(e) => {
-              const v = parseFloat(e.target.value);
-              if (Number.isFinite(v)) setParam(activeParam, v);
-            }}
-          />
-        </div>
-      ) : null}
-    </div>
-  );
-});
-
 export const Filter3DViewport = memo(function Filter3DViewport({
   compact = false,
-  prediction,
+  prediction = null,
+  comparePrediction = null,
+  isFetching = false,
 }: Filter3DViewportProps) {
   const viewportRef = useRef<HTMLDivElement | null>(null);
+  const workspaceRef = useRef<FullscreenWorkspaceHandle | null>(null);
+  const nonFsLastClickRef = useRef<{ paramName: string; timeMs: number } | null>(null);
+
   const [preset, setPreset] = useState<CameraPreset>('iso');
   const [resetNonce, setResetNonce] = useState(0);
   const [hoveringInteractive, setHoveringInteractive] = useState(false);
@@ -178,9 +140,9 @@ export const Filter3DViewport = memo(function Filter3DViewport({
   const [isFallbackFs, setIsFallbackFs] = useState(false);
 
   const exag = useSimulatorStore((s) => s.exag);
-  const xray = useSimulatorStore((s) => s.xray);
+  const projectionMode = useSimulatorStore((s) => s.projectionMode);
   const setExag = useSimulatorStore((s) => s.setExag);
-  const setXray = useSimulatorStore((s) => s.setXray);
+  const setProjectionMode = useSimulatorStore((s) => s.setProjectionMode);
   const setHoveredElement = useSimulatorStore((s) => s.setHoveredElement);
 
   const isFullscreen = isNativeFs || isFallbackFs;
@@ -201,6 +163,43 @@ export const Filter3DViewport = memo(function Filter3DViewport({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isFallbackFs]);
+
+  // Горячие клавиши видов камеры в полноэкранном режиме: Shift+1..4, R (сброс), O (проекция)
+  useEffect(() => {
+    if (!isFullscreen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (isEditableTarget(e.target) || isEditableTarget(document.activeElement)) return;
+
+      if (e.shiftKey) {
+        const matched = PRESET_OPTIONS.find((opt) => opt.code === e.code);
+        if (matched) {
+          e.preventDefault();
+          setPreset(matched.id);
+          setResetNonce((n) => n + 1);
+        }
+        return;
+      }
+
+      if (e.code === 'KeyR') {
+        e.preventDefault();
+        setPreset('iso');
+        setResetNonce((n) => n + 1);
+        return;
+      }
+
+      if (e.code === 'KeyO') {
+        e.preventDefault();
+        const store = useSimulatorStore.getState();
+        store.setProjectionMode(
+          store.projectionMode === 'perspective' ? 'orthographic' : 'perspective',
+        );
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isFullscreen]);
 
   const toggleFullscreen = async () => {
     const el = viewportRef.current;
@@ -234,13 +233,16 @@ export const Filter3DViewport = memo(function Filter3DViewport({
     const el = viewportRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
+    const tooltipW = 276;
+    const tooltipH = 205;
     const rawX = e.clientX - rect.left + 16;
     const rawY = e.clientY - rect.top + 16;
-    const maxX = Math.max(12, rect.width - 284);
-    const maxY = Math.max(12, rect.height - 165);
+    const maxX = Math.max(10, rect.width - tooltipW - 10);
+    const maxY = Math.max(10, rect.height - tooltipH - 10);
+    const preferredY = rawY > maxY ? e.clientY - rect.top - tooltipH - 12 : rawY;
     setPointerPos({
-      x: Math.max(12, Math.min(maxX, rawX)),
-      y: Math.max(12, Math.min(maxY, rawY)),
+      x: Math.max(10, Math.min(maxX, rawX)),
+      y: Math.max(10, Math.min(maxY, preferredY)),
     });
   };
 
@@ -248,6 +250,25 @@ export const Filter3DViewport = memo(function Filter3DViewport({
     setPreset('iso');
     setResetNonce((n) => n + 1);
   };
+
+  const handleElementClick = useCallback(
+    (paramName: string) => {
+      if (isFullscreen) {
+        workspaceRef.current?.handleMeshClick(paramName);
+        return;
+      }
+      const now = performance.now();
+      const prev = nonFsLastClickRef.current;
+      if (prev && prev.paramName === paramName && now - prev.timeMs <= 500) {
+        nonFsLastClickRef.current = null;
+        useSimulatorStore.getState().selectParamForEdit(paramName, { scrollToRow: true });
+      } else {
+        nonFsLastClickRef.current = { paramName, timeMs: now };
+        useSimulatorStore.getState().selectParamForEdit(paramName, { scrollToRow: false });
+      }
+    },
+    [isFullscreen],
+  );
 
   return (
     <div
@@ -282,42 +303,44 @@ export const Filter3DViewport = memo(function Filter3DViewport({
           <Filter3DScene
             preset={preset}
             resetNonce={resetNonce}
+            isFullscreen={isFullscreen}
             onHoveringChange={setHoveringInteractive}
+            onElementClick={handleElementClick}
           />
         </Suspense>
       </ErrorBoundary>
 
       {!isFullscreen ? (
-        <div
-          className="row-wrap"
-          style={{ position: 'absolute', top: 10, right: 10, zIndex: 6, gap: 6 }}
-        >
-          {PRESET_OPTIONS.map((opt) => (
+        <div className="cad-compact-overlay-top">
+          <div className="row-wrap cad-compact-views" style={{ gap: 6 }}>
+            {PRESET_OPTIONS.map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                className={`pill${preset === opt.id ? ' active' : ''}`}
+                style={{ background: preset === opt.id ? undefined : 'rgba(7,13,25,0.78)' }}
+                onClick={() => {
+                  setPreset(opt.id);
+                  setResetNonce((n) => n + 1);
+                }}
+              >
+                {opt.label}
+              </button>
+            ))}
             <button
-              key={opt.id}
               type="button"
-              className={`pill${preset === opt.id ? ' active' : ''}`}
-              style={{ background: preset === opt.id ? undefined : 'rgba(7,13,25,0.78)' }}
-              onClick={() => {
-                setPreset(opt.id);
-                setResetNonce((n) => n + 1);
-              }}
+              className="btn btn-sm"
+              style={{ background: 'rgba(7,13,25,0.85)' }}
+              onClick={handleResetView}
+              title="Сбросить камеру"
             >
-              {opt.label}
+              Сброс вида
             </button>
-          ))}
+          </div>
+
           <button
             type="button"
-            className="btn btn-sm"
-            style={{ background: 'rgba(7,13,25,0.85)' }}
-            onClick={handleResetView}
-            title="Сбросить камеру"
-          >
-            Сброс вида
-          </button>
-          <button
-            type="button"
-            className="btn btn-sm btn-primary"
+            className="btn btn-primary cad-fs-enter-btn"
             onClick={() => void toggleFullscreen()}
             title="Открыть 3D-модель во весь экран"
           >
@@ -328,27 +351,50 @@ export const Filter3DViewport = memo(function Filter3DViewport({
 
       {isFullscreen ? (
         <div className="cad-fs-hud">
-          <div className="row-wrap" style={{ gap: 6 }}>
-            <span className="mono" style={{ fontSize: 12.5, fontWeight: 650, color: '#f8fafc', marginRight: 4 }}>
-              3D СВЧ-фильтр (8 × 16 мм)
-            </span>
-            {PRESET_OPTIONS.map((opt) => (
+          <div className="row-wrap" style={{ gap: 8 }}>
+            <div
+              className="segmented"
+              role="group"
+              aria-label="Проекция камеры"
+              title="Переключить проекцию (O)"
+            >
               <button
-                key={opt.id}
                 type="button"
-                className={`pill${preset === opt.id ? ' active' : ''}`}
-                onClick={() => {
-                  setPreset(opt.id);
-                  setResetNonce((n) => n + 1);
-                }}
+                className={`segmented-btn${projectionMode === 'perspective' ? ' active' : ''}`}
+                onClick={() => setProjectionMode('perspective')}
               >
-                {opt.label}
+                Перспектива
               </button>
-            ))}
+              <button
+                type="button"
+                className={`segmented-btn${projectionMode === 'orthographic' ? ' active' : ''}`}
+                onClick={() => setProjectionMode('orthographic')}
+              >
+                Ортогональная
+              </button>
+            </div>
+
+            <div className="row-wrap" style={{ gap: 6 }}>
+              {PRESET_OPTIONS.map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  className={`pill hud-preset-btn${preset === opt.id ? ' active' : ''}`}
+                  title={`${opt.label} (${opt.hotkey.replace('⇧', 'Shift+')})`}
+                  onClick={() => {
+                    setPreset(opt.id);
+                    setResetNonce((n) => n + 1);
+                  }}
+                >
+                  <span>{opt.label}</span>
+                  <kbd className="hud-kbd">{opt.hotkey}</kbd>
+                </button>
+              ))}
+            </div>
           </div>
 
           <div className="row-wrap" style={{ gap: 8 }}>
-            <div className="segmented">
+            <div className="segmented" role="group" aria-label="Масштаб деформации">
               <button
                 type="button"
                 className={`segmented-btn${exag === 1 ? ' active' : ''}`}
@@ -365,13 +411,14 @@ export const Filter3DViewport = memo(function Filter3DViewport({
               </button>
             </div>
 
-            <label className="row-wrap" style={{ fontSize: 12, cursor: 'pointer', color: 'var(--fg)', gap: 5 }}>
-              <input type="checkbox" checked={xray} onChange={(e) => setXray(e.target.checked)} />
-              Корпус X-ray
-            </label>
-
-            <button type="button" className="btn btn-sm" onClick={handleResetView}>
-              Сброс вида
+            <button
+              type="button"
+              className="btn btn-sm hud-action-btn"
+              title="Сбросить вид (R)"
+              onClick={handleResetView}
+            >
+              <span>Сброс вида</span>
+              <kbd className="hud-kbd">R</kbd>
             </button>
 
             <button type="button" className="btn btn-sm btn-primary" onClick={() => void toggleFullscreen()}>
@@ -382,11 +429,20 @@ export const Filter3DViewport = memo(function Filter3DViewport({
       ) : null}
 
       <HoverTooltip pointerPos={pointerPos} />
-      {isFullscreen ? <FullscreenInspector prediction={prediction} /> : null}
 
-      <div className="cad-hint">
-        ЛКМ — вращение · ПКМ — сдвиг · Колесо — зум · Наведите на элемент · Синий: −Δ · Красный: +Δ
-      </div>
+      {isFullscreen ? (
+        <FullscreenWorkspace
+          ref={workspaceRef}
+          viewportRef={viewportRef}
+          prediction={prediction}
+          comparePrediction={comparePrediction}
+          isFetching={isFetching}
+        />
+      ) : (
+        <div className="cad-hint">
+          ЛКМ — вращение · ПКМ — сдвиг · Колесо — зум · Наведите на элемент · Синий: −Δ · Красный: +Δ
+        </div>
+      )}
     </div>
   );
 });

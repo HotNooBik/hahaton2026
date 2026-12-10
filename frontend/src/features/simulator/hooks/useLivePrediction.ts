@@ -54,7 +54,14 @@ function buildSweepSignature(state: ReturnType<typeof useSimulatorStore.getState
   ].join('|');
 }
 
-export function useLivePrediction(): UseLivePredictionResult {
+interface UseLivePredictionOptions {
+  suppressLoadingToast?: boolean;
+}
+
+export function useLivePrediction(
+  options: UseLivePredictionOptions = {},
+): UseLivePredictionResult {
+  const { suppressLoadingToast = false } = options;
   const initialized = useSimulatorStore((s) => s.initialized);
   const selectedModelId = useSimulatorStore((s) => s.selectedModelId);
   const compareModelId = useSimulatorStore((s) => s.compareModelId);
@@ -82,7 +89,7 @@ export function useLivePrediction(): UseLivePredictionResult {
   const requestSweepRef = useRef<(paramOverride?: string) => void>(() => {});
   const scheduleLookaheadRef = useRef<() => void>(() => {});
 
-  useLoadingToast('sim-predict', isFetching, 'Расчёт S-параметров…', undefined, 450);
+  useLoadingToast('sim-predict', isFetching && !suppressLoadingToast, 'Расчёт S-параметров…', undefined, 450);
 
   const requestSweep = useCallback((paramOverride?: string) => {
     const state = useSimulatorStore.getState();
@@ -112,7 +119,7 @@ export function useLivePrediction(): UseLivePredictionResult {
         params: state.params,
         paramName,
         stepMm,
-        checkBounds: true,
+        checkBounds: false,
       });
     } else {
       sent = true;
@@ -123,7 +130,7 @@ export function useLivePrediction(): UseLivePredictionResult {
           params: state.params,
           param_name: paramName,
           step_mm: stepMm,
-          check_bounds: true,
+          check_bounds: false,
         })
         .catch(() => {
           // Фоллбек best-effort: при сбое обычный predict остаётся рабочим
@@ -168,8 +175,16 @@ export function useLivePrediction(): UseLivePredictionResult {
 
         const targets: Array<{ key: string; params: ParamValues }> = [];
         for (const offset of [1, -1, 2, -2]) {
-          const snapped = meta.min_mm + Math.round((curVal + offset * step - meta.min_mm) / step) * step;
-          const nextVal = Math.max(meta.min_mm, Math.min(meta.max_mm, Number(snapped.toFixed(6))));
+          const isInsideBounds = curVal >= meta.min_mm - 1e-6 && curVal <= meta.max_mm + 1e-6;
+          const nextVal = isInsideBounds
+            ? Math.max(
+                meta.min_mm,
+                Math.min(
+                  meta.max_mm,
+                  Number((meta.min_mm + Math.round((curVal + offset * step - meta.min_mm) / step) * step).toFixed(4)),
+                ),
+              )
+            : Math.max(0, Number((curVal + offset * step).toFixed(4)));
           if (Math.abs(nextVal - curVal) < 1e-9) continue;
 
           const neighborParams: ParamValues = { ...state.params, [targetParam]: nextVal };
@@ -197,7 +212,7 @@ export function useLivePrediction(): UseLivePredictionResult {
                 modelId: state.selectedModelId,
                 compareModelId: state.compareModelId,
                 params: target.params,
-                checkBounds: true,
+                checkBounds: false,
               },
               state.fGhz,
             );
@@ -296,7 +311,7 @@ export function useLivePrediction(): UseLivePredictionResult {
               modelId: state.selectedModelId,
               compareModelId: state.compareModelId,
               params: state.params,
-              checkBounds: true,
+              checkBounds: false,
             },
             fGhz,
           );
@@ -503,7 +518,7 @@ async function runHttpPredict(
     {
       model_id: state.selectedModelId,
       params: state.params,
-      check_bounds: true,
+      check_bounds: false,
       compact: true,
     },
     signal,
@@ -516,7 +531,7 @@ async function runHttpPredict(
           {
             model_id: state.compareModelId,
             params: state.params,
-            check_bounds: true,
+            check_bounds: false,
             compact: true,
           },
           signal,

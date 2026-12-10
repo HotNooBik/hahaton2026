@@ -1,10 +1,15 @@
-import { Edges, OrbitControls } from '@react-three/drei';
+import {
+  Edges,
+  OrbitControls,
+  OrthographicCamera,
+  PerspectiveCamera,
+} from '@react-three/drei';
 import { Canvas, useThree, type ThreeEvent } from '@react-three/fiber';
 import { useEffect, useMemo, useRef, type ComponentRef } from 'react';
 
 import { deltaColorHex } from '@/domain/formatting';
 import { computeFilterLayout3D, type HoveredElementInfo, type Vec3 } from '@/domain/filterGeometry';
-import { useSimulatorStore } from '@/store/simulatorStore';
+import { useSimulatorStore, type ProjectionMode } from '@/store/simulatorStore';
 
 export type CameraPreset = 'iso' | 'top' | 'side' | 'front';
 
@@ -20,47 +25,78 @@ const NO_RAYCAST = () => null;
 interface CameraRigProps {
   preset: CameraPreset;
   resetNonce: number;
+  projectionMode: ProjectionMode;
+  isFullscreen: boolean;
 }
 
-function CameraRig({ preset, resetNonce }: CameraRigProps) {
-  const { camera, invalidate } = useThree();
+function CameraRig({ preset, resetNonce, projectionMode, isFullscreen }: CameraRigProps) {
+  const getThree = useThree((s) => s.get);
+  const size = useThree((s) => s.size);
   const controlsRef = useRef<ComponentRef<typeof OrbitControls> | null>(null);
 
   useEffect(() => {
+    const { camera, invalidate } = getThree();
     const pos = CAMERA_POSITIONS[preset];
     camera.position.set(pos[0], pos[1], pos[2]);
+    camera.zoom = projectionMode === 'orthographic' ? 5.2 : 1;
     camera.lookAt(0, 0, 0);
+    camera.updateProjectionMatrix();
     if (controlsRef.current) {
       controlsRef.current.target.set(0, 0, 0);
       controlsRef.current.update();
     }
     invalidate();
-  }, [camera, invalidate, preset, resetNonce]);
+  }, [getThree, preset, resetNonce, projectionMode]);
+
+  // Сдвиг оптического центра в полноэкранном режиме влево (~37% ширины от левого края),
+  // чтобы 3D-модель находилась чуть правее, но не перекрывалась окнами справа
+  useEffect(() => {
+    const { camera, invalidate } = getThree();
+    if ('setViewOffset' in camera && typeof camera.setViewOffset === 'function') {
+      if (isFullscreen && size.width > 0 && size.height > 0) {
+        const offsetX = Math.round(size.width * 0.13);
+        camera.setViewOffset(size.width, size.height, offsetX, 0, size.width, size.height);
+      } else {
+        camera.clearViewOffset();
+      }
+      camera.updateProjectionMatrix();
+      invalidate();
+    }
+    return () => {
+      if ('clearViewOffset' in camera && typeof camera.clearViewOffset === 'function') {
+        camera.clearViewOffset();
+        camera.updateProjectionMatrix();
+      }
+    };
+  }, [getThree, isFullscreen, size.width, size.height, projectionMode]);
+
+  const isOrtho = projectionMode === 'orthographic';
 
   return (
     <OrbitControls
+      key={projectionMode}
       ref={controlsRef}
       makeDefault
       enableDamping
       dampingFactor={0.08}
-      minDistance={55}
-      maxDistance={260}
+      {...(isOrtho
+        ? { minZoom: 1.5, maxZoom: 25 }
+        : { minDistance: 55, maxDistance: 260 })}
     />
   );
 }
 
 interface FilterMeshGroupProps {
   onHoveringChange: (hovering: boolean) => void;
+  onElementClick?: (paramName: string) => void;
 }
 
-function FilterMeshGroup({ onHoveringChange }: FilterMeshGroupProps) {
+function FilterMeshGroup({ onHoveringChange, onElementClick }: FilterMeshGroupProps) {
   const params = useSimulatorStore((s) => s.params);
   const base = useSimulatorStore((s) => s.base);
   const exag = useSimulatorStore((s) => s.exag);
-  const xray = useSimulatorStore((s) => s.xray);
   const activeParam = useSimulatorStore((s) => s.activeParam);
   const hoveredElement = useSimulatorStore((s) => s.hoveredElement);
-  const requestParamSweep = useSimulatorStore((s) => s.requestParamSweep);
   const setHoveredElement = useSimulatorStore((s) => s.setHoveredElement);
 
   const layout = useMemo(() => computeFilterLayout3D(params, base, exag), [params, base, exag]);
@@ -82,7 +118,11 @@ function FilterMeshGroup({ onHoveringChange }: FilterMeshGroupProps) {
 
   const handleClick = (e: ThreeEvent<MouseEvent>, paramName: string) => {
     e.stopPropagation();
-    requestParamSweep(paramName);
+    if (onElementClick) {
+      onElementClick(paramName);
+    } else {
+      useSimulatorStore.getState().selectParamForEdit(paramName, { scrollToRow: true });
+    }
   };
 
   const resolveColor = (paramName: string, elementId: string): number => {
@@ -136,7 +176,7 @@ function FilterMeshGroup({ onHoveringChange }: FilterMeshGroupProps) {
               <meshStandardMaterial
                 color={0x475569}
                 transparent
-                opacity={xray ? 0.1 : 0.72}
+                opacity={0.1}
                 depthWrite={false}
                 roughness={0.6}
                 metalness={0.2}
@@ -193,10 +233,20 @@ function FilterMeshGroup({ onHoveringChange }: FilterMeshGroupProps) {
 interface Filter3DSceneProps {
   preset: CameraPreset;
   resetNonce: number;
+  isFullscreen?: boolean;
   onHoveringChange: (hovering: boolean) => void;
+  onElementClick?: (paramName: string) => void;
 }
 
-export default function Filter3DScene({ preset, resetNonce, onHoveringChange }: Filter3DSceneProps) {
+export default function Filter3DScene({
+  preset,
+  resetNonce,
+  isFullscreen = false,
+  onHoveringChange,
+  onElementClick,
+}: Filter3DSceneProps) {
+  const projectionMode = useSimulatorStore((s) => s.projectionMode);
+
   return (
     <Canvas
       frameloop="demand"
@@ -207,12 +257,36 @@ export default function Filter3DScene({ preset, resetNonce, onHoveringChange }: 
         useSimulatorStore.getState().setHoveredElement(null);
       }}
     >
+      {projectionMode === 'orthographic' ? (
+        <OrthographicCamera
+          key="ortho"
+          makeDefault
+          position={CAMERA_POSITIONS[preset]}
+          zoom={5.2}
+          near={-500}
+          far={1000}
+        />
+      ) : (
+        <PerspectiveCamera
+          key="persp"
+          makeDefault
+          position={CAMERA_POSITIONS[preset]}
+          fov={40}
+          near={0.1}
+          far={600}
+        />
+      )}
       <ambientLight intensity={0.78} />
       <directionalLight position={[45, 70, 50]} intensity={1.0} />
       <directionalLight position={[-40, -30, -45]} intensity={0.32} />
       <gridHelper args={[180, 18, 0x1e293b, 0x111a2e]} position={[0, -6.5, 0]} raycast={NO_RAYCAST} />
-      <FilterMeshGroup onHoveringChange={onHoveringChange} />
-      <CameraRig preset={preset} resetNonce={resetNonce} />
+      <FilterMeshGroup onHoveringChange={onHoveringChange} onElementClick={onElementClick} />
+      <CameraRig
+        preset={preset}
+        resetNonce={resetNonce}
+        projectionMode={projectionMode}
+        isFullscreen={isFullscreen}
+      />
     </Canvas>
   );
 }

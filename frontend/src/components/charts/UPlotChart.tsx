@@ -23,6 +23,8 @@ interface UPlotChartProps {
   onUserZoom?: (min: number, max: number) => void;
   /** Колбэк двойного клика по графику (сброс зума). */
   onResetZoom?: () => void;
+  /** Колбэк обычного клика (без drag) по области построения графика. */
+  onPlotClick?: (u: uPlot, ev: MouseEvent) => void;
 }
 
 export function UPlotChart({
@@ -36,6 +38,7 @@ export function UPlotChart({
   overlayVersion,
   onUserZoom,
   onResetZoom,
+  onPlotClick,
 }: UPlotChartProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const plotRef = useRef<uPlot | null>(null);
@@ -43,26 +46,31 @@ export function UPlotChart({
   const buildOptionsRef = useRef(buildOptions);
   const dataRef = useRef(data);
   const xRangeRef = useRef(xRange);
+  const heightRef = useRef(height);
   const drawOverlayRef = useRef(onDrawOverlay);
   const onUserZoomRef = useRef(onUserZoom);
   const onResetZoomRef = useRef(onResetZoom);
+  const onPlotClickRef = useRef(onPlotClick);
 
   useEffect(() => {
     buildOptionsRef.current = buildOptions;
     dataRef.current = data;
     xRangeRef.current = xRange;
+    heightRef.current = height;
     drawOverlayRef.current = onDrawOverlay;
     onUserZoomRef.current = onUserZoom;
     onResetZoomRef.current = onResetZoom;
+    onPlotClickRef.current = onPlotClick;
   });
 
-  // Создаём/пересоздаём экземпляр uPlot только при смене structureKey или height
+  // Создаём/пересоздаём экземпляр uPlot только при смене structureKey
   useEffect(() => {
     const host = hostRef.current;
     if (!host) return;
 
     const initialWidth = Math.max(host.clientWidth || 0, 320);
-    const rawOpts = buildOptionsRef.current(initialWidth, height);
+    const initialHeight = Math.max(120, Math.floor(heightRef.current));
+    const rawOpts = buildOptionsRef.current(initialWidth, initialHeight);
 
     const existingDraw = rawOpts.hooks?.draw ?? [];
     const existingSetSelect = rawOpts.hooks?.setSelect ?? [];
@@ -70,7 +78,7 @@ export function UPlotChart({
     const mergedOpts: uPlot.Options = {
       ...rawOpts,
       width: initialWidth,
-      height,
+      height: initialHeight,
       cursor: {
         ...rawOpts.cursor,
         drag: onUserZoomRef.current
@@ -113,14 +121,33 @@ export function UPlotChart({
     const handleDblClick = () => {
       onResetZoomRef.current?.();
     };
+    let downPos: { x: number; y: number } | null = null;
+    const handleMouseDown = (ev: MouseEvent) => {
+      downPos = { x: ev.clientX, y: ev.clientY };
+    };
+    const handleClick = (ev: MouseEvent) => {
+      const cb = onPlotClickRef.current;
+      if (!cb) return;
+      if (downPos) {
+        const dx = ev.clientX - downPos.x;
+        const dy = ev.clientY - downPos.y;
+        downPos = null;
+        if (Math.hypot(dx, dy) > 4) return;
+      }
+      cb(u, ev);
+    };
+
     u.over.addEventListener('dblclick', handleDblClick);
+    u.over.addEventListener('mousedown', handleMouseDown);
+    u.over.addEventListener('click', handleClick);
 
     const ro = new ResizeObserver((entries) => {
       const entry = entries[0];
       if (!entry) return;
       const nextWidth = Math.floor(entry.contentRect.width);
+      const curHeight = Math.max(120, Math.floor(heightRef.current));
       if (nextWidth > 0 && plotRef.current) {
-        plotRef.current.setSize({ width: nextWidth, height });
+        plotRef.current.setSize({ width: nextWidth, height: curHeight });
       }
     });
     ro.observe(host);
@@ -128,10 +155,21 @@ export function UPlotChart({
     return () => {
       ro.disconnect();
       u.over.removeEventListener('dblclick', handleDblClick);
+      u.over.removeEventListener('mousedown', handleMouseDown);
+      u.over.removeEventListener('click', handleClick);
       u.destroy();
       plotRef.current = null;
     };
-  }, [structureKey, height]);
+  }, [structureKey]);
+
+  // Быстрое изменение высоты без пересоздания uPlot
+  useEffect(() => {
+    const u = plotRef.current;
+    const nextH = Math.max(120, Math.floor(height));
+    if (u && nextH > 0) {
+      u.setSize({ width: u.width, height: nextH });
+    }
+  }, [height]);
 
   // Живое обновление данных без потери текущего масштаба
   useEffect(() => {

@@ -4,21 +4,9 @@ import type { AppConfig, ModelEntry, ParameterMeta, ParamName, ParamValues } fro
 import type { HoveredElementInfo } from '@/domain/filterGeometry';
 import type { HighlightedTz, SParamKey, VisibleSParams, ZoomMode } from '@/domain/sparamMetrics';
 
-export type LayoutMode = 'overview' | 'live';
-export type GeometryTab = '3d' | '2d' | 'both';
+export type ProjectionMode = 'perspective' | 'orthographic';
 
-const LAYOUT_STORAGE_KEY = 'sim_layout_mode';
 const SPLIT_STORAGE_KEY = 'sim_split_ratio';
-
-function readStoredLayoutMode(): LayoutMode {
-  try {
-    const v = window.localStorage.getItem(LAYOUT_STORAGE_KEY);
-    if (v === 'overview' || v === 'live') return v;
-  } catch {
-    // ignore storage errors
-  }
-  return 'overview';
-}
 
 function readStoredSplitRatio(): number {
   try {
@@ -33,6 +21,10 @@ function readStoredSplitRatio(): number {
   return 0.42;
 }
 
+function roundTo4(v: number): number {
+  return Math.max(0, Math.round(v * 10000) / 10000);
+}
+
 export interface SimulatorState {
   initialized: boolean;
   fGhz: number[];
@@ -41,14 +33,15 @@ export interface SimulatorState {
   paramMetas: ParameterMeta[];
   paramOrder: string[];
   activeParam: ParamName;
+  selectedParam: ParamName | null;
   sweepParam: ParamName | null;
   sweepSeq: number;
+  focusParamNonce: number;
   hoveredElement: HoveredElementInfo | null;
-  layoutMode: LayoutMode;
   splitRatio: number;
-  geometryTab: GeometryTab;
+  projectionMode: ProjectionMode;
   exag: 1 | 30;
-  xray: boolean;
+  tzDrawerOpen: boolean;
   selectedModelId: string | null;
   compareModelId: string;
   modelVersions: Record<string, string>;
@@ -61,16 +54,17 @@ export interface SimulatorState {
 
   initFromConfig: (config: AppConfig, searchParams: URLSearchParams) => void;
   setParam: (name: ParamName, value: number) => void;
+  stepParam: (name: ParamName, deltaSteps: number) => void;
   resetToBase: () => void;
   randomizeParams: () => void;
   setActiveParam: (name: ParamName) => void;
+  selectParamForEdit: (name: ParamName, opts?: { scrollToRow?: boolean }) => void;
   requestParamSweep: (name: ParamName) => void;
   setHoveredElement: (el: HoveredElementInfo | null) => void;
-  setLayoutMode: (mode: LayoutMode) => void;
   setSplitRatio: (ratio: number) => void;
-  setGeometryTab: (tab: GeometryTab) => void;
+  setProjectionMode: (mode: ProjectionMode) => void;
   setExag: (exag: 1 | 30) => void;
-  setXray: (xray: boolean) => void;
+  setTzDrawerOpen: (open: boolean) => void;
   setSelectedModelId: (id: string | null) => void;
   setCompareModelId: (id: string) => void;
   setModelVersions: (models: ModelEntry[]) => void;
@@ -91,14 +85,15 @@ export const useSimulatorStore = create<SimulatorState>((set, get) => ({
   paramMetas: [],
   paramOrder: [],
   activeParam: 'cavity_l1',
+  selectedParam: null,
   sweepParam: null,
   sweepSeq: 0,
+  focusParamNonce: 0,
   hoveredElement: null,
-  layoutMode: readStoredLayoutMode(),
   splitRatio: readStoredSplitRatio(),
-  geometryTab: '3d',
+  projectionMode: 'perspective',
   exag: 30,
-  xray: true,
+  tzDrawerOpen: false,
   selectedModelId: null,
   compareModelId: '',
   modelVersions: {},
@@ -117,8 +112,8 @@ export const useSimulatorStore = create<SimulatorState>((set, get) => ({
       base[meta.name] = meta.base_mm;
       const raw = searchParams.get(meta.name);
       const qv = raw !== null ? parseFloat(raw) : NaN;
-      if (Number.isFinite(qv)) {
-        params[meta.name] = Math.max(meta.min_mm, Math.min(meta.max_mm, qv));
+      if (Number.isFinite(qv) && qv >= 0) {
+        params[meta.name] = roundTo4(qv);
       } else {
         params[meta.name] = meta.base_mm;
       }
@@ -149,25 +144,42 @@ export const useSimulatorStore = create<SimulatorState>((set, get) => ({
       selectedModelId: nextModelId,
       modelVersions: versions,
       activeParam: config.parameters[0]?.name ?? 'cavity_l1',
+      selectedParam: null,
       sweepParam: null,
+      tzDrawerOpen: false,
     });
   },
 
   setParam: (name, value) => {
-    const meta = get().paramMetas.find((m) => m.name === name);
     if (!Number.isFinite(value)) return;
-    const clamped = meta ? Math.max(meta.min_mm, Math.min(meta.max_mm, value)) : value;
+    const nextVal = roundTo4(value);
     set((state) => ({
-      params: { ...state.params, [name]: clamped },
+      params: { ...state.params, [name]: nextVal },
       activeParam: name,
+      selectedParam: name,
       sweepParam: name,
     }));
+  },
+
+  stepParam: (name, deltaSteps) => {
+    const state = get();
+    const meta = state.paramMetas.find((m) => m.name === name);
+    const step = meta?.step_mm ?? 0.0005;
+    const cur = state.params[name] ?? meta?.base_mm ?? 0;
+    const nextVal = roundTo4(cur + deltaSteps * step);
+    set({
+      params: { ...state.params, [name]: nextVal },
+      activeParam: name,
+      selectedParam: name,
+      sweepParam: name,
+    });
   },
 
   resetToBase: () => {
     set((state) => ({
       params: { ...state.base },
       sweepParam: null,
+      selectedParam: null,
       highlightedTz: null,
     }));
   },
@@ -179,28 +191,31 @@ export const useSimulatorStore = create<SimulatorState>((set, get) => ({
       const span = meta.max_mm - meta.min_mm;
       const raw = meta.min_mm + Math.random() * span;
       const snapped = meta.min_mm + Math.round((raw - meta.min_mm) / meta.step_mm) * meta.step_mm;
-      next[meta.name] = Math.max(meta.min_mm, Math.min(meta.max_mm, Number(snapped.toFixed(6))));
+      next[meta.name] = Math.max(meta.min_mm, Math.min(meta.max_mm, roundTo4(snapped)));
     }
-    set({ params: next, sweepParam: null, highlightedTz: null });
+    set({ params: next, sweepParam: null, selectedParam: null, highlightedTz: null });
   },
 
   setActiveParam: (name) => set({ activeParam: name }),
+
+  selectParamForEdit: (name, opts) =>
+    set((state) => ({
+      activeParam: name,
+      selectedParam: name,
+      sweepParam: name,
+      sweepSeq: state.sweepSeq + 1,
+      focusParamNonce: opts?.scrollToRow ? state.focusParamNonce + 1 : state.focusParamNonce,
+    })),
+
   requestParamSweep: (name) =>
     set((state) => ({
       activeParam: name,
+      selectedParam: name,
       sweepParam: name,
       sweepSeq: state.sweepSeq + 1,
     })),
-  setHoveredElement: (el) => set({ hoveredElement: el }),
 
-  setLayoutMode: (mode) => {
-    try {
-      window.localStorage.setItem(LAYOUT_STORAGE_KEY, mode);
-    } catch {
-      // ignore
-    }
-    set({ layoutMode: mode });
-  },
+  setHoveredElement: (el) => set({ hoveredElement: el }),
 
   setSplitRatio: (ratio) => {
     const clamped = Math.max(0.28, Math.min(0.62, ratio));
@@ -212,9 +227,9 @@ export const useSimulatorStore = create<SimulatorState>((set, get) => ({
     set({ splitRatio: clamped });
   },
 
-  setGeometryTab: (tab) => set({ geometryTab: tab }),
+  setProjectionMode: (mode) => set({ projectionMode: mode }),
   setExag: (exag) => set({ exag }),
-  setXray: (xray) => set({ xray }),
+  setTzDrawerOpen: (open) => set({ tzDrawerOpen: open }),
   setSelectedModelId: (id) => set({ selectedModelId: id }),
   setCompareModelId: (id) => set({ compareModelId: id }),
   setModelVersions: (models) => {

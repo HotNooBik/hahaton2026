@@ -1,26 +1,27 @@
-import { Suspense, lazy, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { useAppConfig, useModelsPolling, useReloadModels, useTrainingSummary } from '@/api/queries';
 import { api } from '@/api/endpoints';
 import type { Histogram } from '@/api/types';
 import { AppHeader } from '@/components/layout/AppHeader';
-import { ErrorBoundary } from '@/components/layout/ErrorBoundary';
-import { KpiCard } from '@/components/ui/KpiCard';
-import { pickFirstBenchmark } from '@/domain/formatting';
+import { Badge } from '@/components/ui/Badge';
+import { formatHardwareLabel, pickFirstBenchmark, verdictBadgeClass } from '@/domain/formatting';
 import { useLoadingToast } from '@/hooks/useLoadingToast';
 import { useToastStore } from '@/store/toastStore';
 
 import { ErrorHistogramChart } from './components/ErrorHistogramChart';
-import { LeaderboardTable } from './components/LeaderboardTable';
+import { ModelCardModal } from './components/ModelCardModal';
+import { ModelSelectorModal } from './components/ModelSelectorModal';
 import { SampleExplorer } from './components/SampleExplorer';
-import { SvdAuditTable } from './components/SvdAuditTable';
 import { TrainingCurvesChart } from './components/TrainingCurvesChart';
-
-const ModelCardView = lazy(() => import('./components/ModelCardView'));
+import './results.css';
 
 export default function ResultsPage() {
   const [selectedModelId, setSelectedModelId] = useState<string | null>(null);
   const [histograms, setHistograms] = useState<{ sse: Histogram; mae_mag: Histogram } | null>(null);
+  const [isSelectorOpen, setIsSelectorOpen] = useState(false);
+  const [isCardOpen, setIsCardOpen] = useState(false);
+  const [showAnalytics, setShowAnalytics] = useState(false);
 
   const configQuery = useAppConfig();
   const modelsQuery = useModelsPolling(true);
@@ -108,6 +109,16 @@ export default function ResultsPage() {
       ? `${phys.nan_inf_count} · ${phys.max_sigma_max_pred.toFixed(4)}`
       : '—';
 
+  const hardwareLabel = formatHardwareLabel(sel?.hardware);
+  const cpuModel = sel?.hardware?.cpu_model;
+  const hardwareText =
+    cpuModel && hardwareLabel !== cpuModel && !hardwareLabel.includes(cpuModel)
+      ? `${hardwareLabel} · ${cpuModel}`
+      : hardwareLabel;
+  const modelNote = verdict.reason || sel?.description || '';
+
+  const hasModelCard = Boolean(summary?.model_card_md?.trim() || sel?.has_model_card);
+
   const errorMsg =
     summaryQuery.error instanceof Error
       ? summaryQuery.error.message
@@ -119,70 +130,128 @@ export default function ResultsPage() {
     <div className="app-shell">
       <div className="container">
         <AppHeader
-          title="Результаты обучения и разбор предсказаний выборки (Кейс 01)"
-          subtitle={verdict.reason || sel?.description || 'Загрузка сводки обучения и диагностики…'}
-          verdictStatus={verdict.status}
+          title="Результаты и лидерборд (Кейс 01)"
+          subtitle="Сравнение суррогатных моделей и диагностика предсказаний"
         />
 
         {errorMsg ? <div className="alert-error">{errorMsg}</div> : null}
 
-        <section className="kpi-grid">
-          <KpiCard
-            label="Выбранная модель"
-            value={sel ? `${sel.display_name} (${sel.author})` : '—'}
-            valueStyle={{ fontSize: 14 }}
-          />
-          <KpiCard
-            label="Комплексный R² (fold_0 val)"
-            value={sel?.val_r2 !== null && sel?.val_r2 !== undefined ? sel.val_r2.toFixed(6) : '—'}
-          />
-          <KpiCard
-            label="Magnitude MAE"
-            value={
-              sel?.val_magnitude_mae !== null && sel?.val_magnitude_mae !== undefined
-                ? sel.val_magnitude_mae.toFixed(5)
-                : '—'
-            }
-          />
-          <KpiCard
-            label="Обучение · Инференс b=1"
-            value={`${trainTimeStr} · ${benchStr}`}
-            valueStyle={{ fontSize: 13.5 }}
-          />
-          <KpiCard label="NaN/Inf · max σ_max" value={physStr} valueStyle={{ fontSize: 13.5 }} />
+        <section className="card selected-model-card">
+          <div className="selected-model-top">
+            <div className="selected-model-info">
+              <div className="selected-model-title-row">
+                <h2>
+                  {sel ? sel.display_name : '—'}
+                  {sel?.is_best ? ' ★' : ''}
+                </h2>
+                {(sel?.model_id ?? activeModelId) && (sel?.model_id ?? activeModelId) !== sel?.display_name ? (
+                  <Badge className="mono">{sel?.model_id ?? activeModelId}</Badge>
+                ) : null}
+                <Badge className={verdictBadgeClass(verdict.status)}>{verdict.status}</Badge>
+                {sel ? <Badge>{sel.model_type}</Badge> : null}
+                <span className="muted" style={{ fontSize: 12 }}>
+                  {sel?.author ?? '—'}
+                  {sel?.architecture ? ` · ${sel.architecture}` : ''}
+                </span>
+              </div>
+              {modelNote ? (
+                <p className="selected-model-desc" title={hardwareText}>
+                  {modelNote}
+                </p>
+              ) : null}
+            </div>
+
+            <div className="selected-model-actions">
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                disabled={models.length === 0}
+                onClick={() => setIsSelectorOpen(true)}
+              >
+                ⇄ Выбрать модель
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={!hasModelCard}
+                title={!hasModelCard ? 'MODEL_CARD.md отсутствует для этой модели' : undefined}
+                onClick={() => setIsCardOpen(true)}
+              >
+                📄 Карточка
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={reloadMutation.isPending}
+                onClick={handleReloadModels}
+                title="Пересканировать папку models/"
+              >
+                {reloadMutation.isPending ? '↻ …' : '↻'}
+              </button>
+            </div>
+          </div>
+
+          <div className="selected-model-metrics">
+            <div className="selected-metric-cell">
+              <span className="selected-metric-label">R² (fold_0 val)</span>
+              <span className="selected-metric-value mono">
+                {sel?.val_r2 !== null && sel?.val_r2 !== undefined ? sel.val_r2.toFixed(6) : '—'}
+              </span>
+            </div>
+            <div className="selected-metric-cell">
+              <span className="selected-metric-label">Mag MAE</span>
+              <span className="selected-metric-value mono">
+                {sel?.val_magnitude_mae !== null && sel?.val_magnitude_mae !== undefined
+                  ? sel.val_magnitude_mae.toFixed(5)
+                  : '—'}
+              </span>
+            </div>
+            <div className="selected-metric-cell">
+              <span className="selected-metric-label">Обучение · Инф. b=1</span>
+              <span className="selected-metric-value mono">
+                {trainTimeStr} · {benchStr}
+              </span>
+            </div>
+            <div className="selected-metric-cell">
+              <span className="selected-metric-label">NaN/Inf · max σ_max</span>
+              <span className="selected-metric-value mono">{physStr}</span>
+            </div>
+            <div className="selected-metric-cell">
+              <span className="selected-metric-label">Устройство</span>
+              <span className="selected-metric-value mono" title={hardwareText}>
+                {hardwareText}
+              </span>
+            </div>
+          </div>
         </section>
 
-        <LeaderboardTable
-          models={models}
-          selectedModel={sel}
-          selectedModelId={activeModelId}
-          onSelectModel={handleSelectModel}
-          onReloadModels={handleReloadModels}
-          isReloading={reloadMutation.isPending}
-        />
+        <section className="card results-analytics-collapsible">
+          <button
+            type="button"
+            className="results-analytics-toggle"
+            aria-expanded={showAnalytics}
+            onClick={() => setShowAnalytics((v) => !v)}
+          >
+            <span className="results-analytics-arrow" aria-hidden="true">
+              {showAnalytics ? '▾' : '▸'}
+            </span>
+            <span>Кривые обучения и распределение ошибок</span>
+            <span className="muted" style={{ fontSize: 11.5, fontWeight: 400, marginLeft: 'auto' }}>
+              {showAnalytics ? 'свернуть' : 'показать графики'}
+            </span>
+          </button>
 
-        <section className="card">
-          <details open>
-            <summary style={{ cursor: 'pointer', fontWeight: 600, fontSize: 14 }}>
-              Карточка выбранной модели: архитектура, принятые решения и выводы (<code>MODEL_CARD.md</code>)
-            </summary>
-            <ErrorBoundary fallbackTitle="Ошибка отображения MODEL_CARD.md">
-              <Suspense fallback={<div className="skeleton" style={{ height: 180, marginTop: 10 }} />}>
-                <ModelCardView markdown={summary?.model_card_md ?? null} />
-              </Suspense>
-            </ErrorBoundary>
-          </details>
+          {showAnalytics ? (
+            <div className="grid-2" style={{ marginTop: 10 }}>
+              <TrainingCurvesChart histories={summary?.histories ?? {}} selectedModelId={activeModelId} />
+              <ErrorHistogramChart
+                errorHistograms={summary?.error_histograms ?? {}}
+                fallbackHistograms={histograms}
+                selectedModelId={activeModelId}
+              />
+            </div>
+          ) : null}
         </section>
-
-        <div className="grid-2">
-          <TrainingCurvesChart
-            histories={summary?.histories ?? {}}
-            selectedModelId={activeModelId}
-          />
-          <ErrorHistogramChart histograms={histograms} />
-        </div>
-
-        <SvdAuditTable svdAudit={summary?.svd_audit ?? null} />
 
         <SampleExplorer
           selectedModelId={activeModelId}
@@ -192,6 +261,23 @@ export default function ResultsPage() {
           onHistogramsChange={setHistograms}
         />
       </div>
+
+      <ModelSelectorModal
+        isOpen={isSelectorOpen}
+        models={models}
+        selectedModelId={activeModelId}
+        onSelectModel={handleSelectModel}
+        onClose={() => setIsSelectorOpen(false)}
+      />
+
+      <ModelCardModal
+        isOpen={isCardOpen}
+        modelName={sel?.display_name ?? activeModelId ?? '—'}
+        modelId={activeModelId}
+        markdown={summary?.model_card_md ?? null}
+        isLoading={summaryQuery.isFetching}
+        onClose={() => setIsCardOpen(false)}
+      />
     </div>
   );
 }

@@ -64,6 +64,11 @@ export interface ModelEntry {
   hardware?: HardwareInfo;
   verdict?: Verdict;
   inference_benchmarks?: Record<string, InferenceBenchmark>;
+  fold?: string;
+  seed?: number;
+  created_at?: string | null;
+  extra?: Record<string, unknown>;
+  [key: string]: unknown;
 }
 
 export interface ModelsResponse {
@@ -180,12 +185,23 @@ export interface TrainingSummary {
   models: ModelEntry[];
   svd_audit: SvdAudit | null;
   histories: Record<string, HistoryRow[]>;
+  error_histograms?: Record<string, { sse: Histogram; mae_mag: Histogram }>;
   physics_checks: PhysicsChecks;
   verdict: Verdict;
 }
 
 export type EvalSplit = 'val' | 'internal_test';
 export type EvalCategory = 'all' | 'best' | 'worst' | 'high_target_db_diff' | 'tz_mismatch';
+export type EvalSampleSortBy =
+  | 'sample_id'
+  | 'filename'
+  | 'sse'
+  | 'mae_mag'
+  | 'target_freq_db_diff'
+  | 'passband_max_db_diff'
+  | 'tz_mismatch_mhz'
+  | 'tz_count_diff';
+export type SortDir = 'asc' | 'desc';
 
 export interface Histogram {
   counts: number[];
@@ -211,7 +227,19 @@ export interface EvalSamplesQuery {
   split: EvalSplit;
   category: EvalCategory;
   limit: number;
+  offset?: number;
   q: string;
+  sortBy?: EvalSampleSortBy;
+  sortDir?: SortDir;
+  sseMin?: number | null;
+  sseMax?: number | null;
+  maeMin?: number | null;
+  maeMax?: number | null;
+  targetDbMin?: number | null;
+  targetDbMax?: number | null;
+  tzMismatchMin?: number | null;
+  tzMismatchMax?: number | null;
+  tzCountDiffOnly?: boolean;
 }
 
 export interface EvalSamplesResponse {
@@ -219,7 +247,11 @@ export interface EvalSamplesResponse {
   split: EvalSplit;
   category: EvalCategory;
   total_in_split: number;
+  total_filtered?: number;
+  offset?: number;
+  limit?: number;
   returned: number;
+  has_more?: boolean;
   items: EvalSampleItem[];
   histograms: { sse: Histogram; mae_mag: Histogram };
 }

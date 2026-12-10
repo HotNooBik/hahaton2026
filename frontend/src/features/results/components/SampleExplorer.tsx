@@ -1,9 +1,9 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router';
 
-import { useEvalSampleDetail, useEvalSamples } from '@/api/queries';
-import type { EvalCategory, EvalSplit, Histogram, ParameterMeta } from '@/api/types';
-import { KpiCard } from '@/components/ui/KpiCard';
+import { useEvalSampleDetail, useInfiniteEvalSamples } from '@/api/queries';
+import type { EvalSampleSortBy, EvalSplit, Histogram, ParameterMeta, SortDir } from '@/api/types';
+import { Badge } from '@/components/ui/Badge';
 import { SParamToggleBar } from '@/components/ui/SParamToggleBar';
 import { deltaCssClass, formatDeltaUm } from '@/domain/formatting';
 import type { SParamKey, VisibleSParams, ZoomMode } from '@/domain/sparamMetrics';
@@ -19,13 +19,88 @@ interface SampleExplorerProps {
   onHistogramsChange: (histograms: { sse: Histogram; mae_mag: Histogram } | null) => void;
 }
 
-const CATEGORIES: { id: EvalCategory; label: string }[] = [
-  { id: 'best', label: 'Лучшие (min SSE)' },
-  { id: 'worst', label: 'Худшие (max SSE)' },
-  { id: 'high_target_db_diff', label: 'Большая разница дБ на f₀' },
-  { id: 'tz_mismatch', label: 'Несовпадение нулей передачи' },
-  { id: 'all', label: 'Все (1000)' },
-];
+interface FilterDraft {
+  q: string;
+  sseMin: string;
+  sseMax: string;
+  maeMin: string;
+  maeMax: string;
+  targetDbMin: string;
+  tzMismatchMin: string;
+  tzCountDiffOnly: boolean;
+}
+
+interface AppliedFilters {
+  q: string;
+  sseMin: number | null;
+  sseMax: number | null;
+  maeMin: number | null;
+  maeMax: number | null;
+  targetDbMin: number | null;
+  tzMismatchMin: number | null;
+  tzCountDiffOnly: boolean;
+}
+
+const EMPTY_DRAFT: FilterDraft = {
+  q: '',
+  sseMin: '',
+  sseMax: '',
+  maeMin: '',
+  maeMax: '',
+  targetDbMin: '',
+  tzMismatchMin: '',
+  tzCountDiffOnly: false,
+};
+
+const EMPTY_APPLIED: AppliedFilters = {
+  q: '',
+  sseMin: null,
+  sseMax: null,
+  maeMin: null,
+  maeMax: null,
+  targetDbMin: null,
+  tzMismatchMin: null,
+  tzCountDiffOnly: false,
+};
+
+const DEFAULT_SORT_DIR: Record<EvalSampleSortBy, SortDir> = {
+  sse: 'asc',
+  mae_mag: 'asc',
+  target_freq_db_diff: 'desc',
+  passband_max_db_diff: 'desc',
+  tz_mismatch_mhz: 'desc',
+  tz_count_diff: 'desc',
+  sample_id: 'asc',
+  filename: 'asc',
+};
+
+function FilterFunnelIcon() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3" />
+    </svg>
+  );
+}
+
+function parseOptionalNumber(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const n = Number(trimmed);
+  return Number.isFinite(n) ? n : null;
+}
+
+function toAppliedFilters(draft: FilterDraft): AppliedFilters {
+  return {
+    q: draft.q.trim(),
+    sseMin: parseOptionalNumber(draft.sseMin),
+    sseMax: parseOptionalNumber(draft.sseMax),
+    maeMin: parseOptionalNumber(draft.maeMin),
+    maeMax: parseOptionalNumber(draft.maeMax),
+    targetDbMin: parseOptionalNumber(draft.targetDbMin),
+    tzMismatchMin: parseOptionalNumber(draft.tzMismatchMin),
+    tzCountDiffOnly: draft.tzCountDiffOnly,
+  };
+}
 
 export function SampleExplorer({
   selectedModelId,
@@ -35,9 +110,13 @@ export function SampleExplorer({
   onHistogramsChange,
 }: SampleExplorerProps) {
   const [split, setSplit] = useState<EvalSplit>('val');
-  const [category, setCategory] = useState<EvalCategory>('best');
-  const [searchInput, setSearchInput] = useState('');
-  const [debouncedQ, setDebouncedQ] = useState('');
+  const [sortBy, setSortBy] = useState<EvalSampleSortBy>('sse');
+  const [sortDir, setSortDir] = useState<SortDir>('asc');
+  const [showFilters, setShowFilters] = useState(false);
+
+  const [draft, setDraft] = useState<FilterDraft>(EMPTY_DRAFT);
+  const [applied, setApplied] = useState<AppliedFilters>(EMPTY_APPLIED);
+
   const [pickedSample, setPickedSample] = useState<{
     modelId: string | null;
     split: EvalSplit;
@@ -50,28 +129,68 @@ export function SampleExplorer({
   const [customXRange, setCustomXRange] = useState<[number, number] | null>(null);
 
   useEffect(() => {
-    const timer = window.setTimeout(() => setDebouncedQ(searchInput.trim()), 200);
+    const timer = window.setTimeout(() => {
+      setApplied(toAppliedFilters(draft));
+    }, 240);
     return () => window.clearTimeout(timer);
-  }, [searchInput]);
+  }, [draft]);
 
-  const limit = category === 'all' && !debouncedQ ? 100 : 50;
-
-  const samplesQuery = useEvalSamples({
+  const samplesInfiniteQuery = useInfiniteEvalSamples({
     modelId: selectedModelId,
     split,
-    category,
-    limit,
-    q: debouncedQ,
+    category: 'all',
+    limit: 50,
+    q: applied.q,
+    sortBy,
+    sortDir,
+    sseMin: applied.sseMin,
+    sseMax: applied.sseMax,
+    maeMin: applied.maeMin,
+    maeMax: applied.maeMax,
+    targetDbMin: applied.targetDbMin,
+    tzMismatchMin: applied.tzMismatchMin,
+    tzCountDiffOnly: applied.tzCountDiffOnly,
   });
 
-  useEffect(() => {
-    onHistogramsChange(samplesQuery.data?.histograms ?? null);
-  }, [samplesQuery.data?.histograms, onHistogramsChange]);
+  const firstPage = samplesInfiniteQuery.data?.pages[0];
+  const firstPageHistograms = firstPage?.histograms ?? null;
 
-  const items = samplesQuery.data?.items;
+  useEffect(() => {
+    onHistogramsChange(firstPageHistograms);
+  }, [firstPageHistograms, onHistogramsChange]);
+
+  const items = useMemo(
+    () => samplesInfiniteQuery.data?.pages.flatMap((p) => p.items) ?? [],
+    [samplesInfiniteQuery.data],
+  );
+
+  const totalFiltered = firstPage?.total_filtered ?? items.length;
+  const totalInSplit = firstPage?.total_in_split ?? 0;
+
+  const scrollRootRef = useRef<HTMLDivElement | null>(null);
+  const sentinelRef = useRef<HTMLDivElement | null>(null);
+  const { hasNextPage, isFetchingNextPage, fetchNextPage } = samplesInfiniteQuery;
+
+  useEffect(() => {
+    const root = scrollRootRef.current;
+    const sentinel = sentinelRef.current;
+    if (!root || !sentinel || !hasNextPage || isFetchingNextPage) return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[0];
+        if (entry?.isIntersecting) {
+          void fetchNextPage();
+        }
+      },
+      { root, rootMargin: '80px' },
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [hasNextPage, isFetchingNextPage, fetchNextPage, items.length]);
 
   const selectedSampleId = useMemo(() => {
-    if (!items || items.length === 0) return null;
+    if (items.length === 0) return null;
     if (
       pickedSample &&
       pickedSample.modelId === selectedModelId &&
@@ -92,9 +211,12 @@ export function SampleExplorer({
     return { ...rawDetail, f_ghz: fGhz };
   }, [rawDetail, fGhz]);
 
+  const isListLoading =
+    samplesInfiniteQuery.isFetching && !samplesInfiniteQuery.isFetchingNextPage;
+
   useLoadingToast(
     'results-samples',
-    samplesQuery.isFetching,
+    isListLoading,
     'Загрузка списка примеров…',
     selectedModelId ?? undefined,
   );
@@ -121,6 +243,39 @@ export function SampleExplorer({
     return `/?${qs.toString()}`;
   }, [detail, selectedModelId]);
 
+  const activeFilterCount = useMemo(() => {
+    let count = 0;
+    if (draft.sseMin.trim()) count++;
+    if (draft.sseMax.trim()) count++;
+    if (draft.maeMin.trim()) count++;
+    if (draft.maeMax.trim()) count++;
+    if (draft.targetDbMin.trim()) count++;
+    if (draft.tzMismatchMin.trim()) count++;
+    if (draft.tzCountDiffOnly) count++;
+    return count;
+  }, [draft]);
+
+  const hasAnyFilterOrSearch = activeFilterCount > 0 || draft.q.trim() !== '';
+
+  const handleResetFilters = () => {
+    setDraft(EMPTY_DRAFT);
+    setApplied(EMPTY_APPLIED);
+  };
+
+  const handleColumnSort = (col: EvalSampleSortBy) => {
+    if (sortBy === col) {
+      setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
+    } else {
+      setSortBy(col);
+      setSortDir(DEFAULT_SORT_DIR[col]);
+    }
+  };
+
+  const renderSortIcon = (col: EvalSampleSortBy) => {
+    if (sortBy !== col) return null;
+    return <span className="sort-indicator">{sortDir === 'asc' ? '▲' : '▼'}</span>;
+  };
+
   const toggleS = (key: SParamKey) => {
     setVisibleS((prev) => {
       const nextVal = !prev[key];
@@ -133,11 +288,15 @@ export function SampleExplorer({
   return (
     <section className="card">
       <div className="section-header">
-        <h2>Диагностика предсказаний по примерам</h2>
+        <div className="row-wrap" style={{ gap: 10 }}>
+          <h2>Диагностика предсказаний по примерам</h2>
+          <Badge className="mono">
+            {totalFiltered !== totalInSplit
+              ? `Показано ${items.length} из ${totalFiltered} (всего ${totalInSplit})`
+              : `${items.length} / ${totalInSplit}`}
+          </Badge>
+        </div>
         <div className="row-wrap" style={{ gap: 6 }}>
-          <span className="muted" style={{ fontSize: 12 }}>
-            Выборка:
-          </span>
           <button
             type="button"
             className={`pill${split === 'val' ? ' active' : ''}`}
@@ -146,7 +305,7 @@ export function SampleExplorer({
               setPickedSample(null);
             }}
           >
-            fold_0 val (1000)
+            fold_0 val
           </button>
           <button
             type="button"
@@ -158,78 +317,242 @@ export function SampleExplorer({
               setPickedSample(null);
             }}
           >
-            internal_test (День 2 🔒)
+            internal_test 🔒
           </button>
         </div>
       </div>
 
-      <div className="row-wrap" style={{ marginBottom: 10, justifyContent: 'space-between' }}>
-        <div className="row-wrap" style={{ gap: 6 }}>
-          {CATEGORIES.map((c) => (
-            <button
-              key={c.id}
-              type="button"
-              className={`pill${category === c.id ? ' active' : ''}`}
-              onClick={() => setCategory(c.id)}
-            >
-              {c.label}
+      <div className="sample-controls-bar">
+        <div className="selector-search-row">
+          <div style={{ width: 280, maxWidth: '100%' }}>
+            <input
+              type="text"
+              value={draft.q}
+              placeholder="Поиск по sample_id или имени .s2p…"
+              onChange={(e) => setDraft((prev) => ({ ...prev, q: e.target.value }))}
+            />
+          </div>
+          <button
+            type="button"
+            className={`filter-icon-btn${showFilters ? ' active' : ''}${activeFilterCount > 0 ? ' has-active' : ''}`}
+            aria-label="Фильтры примеров"
+            aria-expanded={showFilters}
+            title="Фильтры примеров"
+            onClick={() => setShowFilters((v) => !v)}
+          >
+            <FilterFunnelIcon />
+            {activeFilterCount > 0 ? (
+              <span className="filter-icon-badge mono">{activeFilterCount}</span>
+            ) : null}
+          </button>
+          {hasAnyFilterOrSearch ? (
+            <button type="button" className="btn btn-sm" onClick={handleResetFilters}>
+              Сбросить
             </button>
-          ))}
+          ) : null}
         </div>
-        <div style={{ width: 260 }}>
-          <input
-            type="text"
-            value={searchInput}
-            placeholder="Поиск по sample_id или имени .s2p..."
-            onChange={(e) => setSearchInput(e.target.value)}
-          />
-        </div>
+        <span className="muted" style={{ fontSize: 11.5 }}>
+          Клик по заголовку колонки сортирует весь список
+        </span>
       </div>
 
-      {samplesQuery.error instanceof Error ? (
+      {showFilters ? (
+        <div className="sample-filter-panel">
+          <div className="sample-filter-grid">
+            <div className="selector-range-field">
+              <span className="selector-field-label">SSE</span>
+              <div className="selector-range-inputs">
+                <input
+                  type="number"
+                  step="any"
+                  placeholder="от"
+                  value={draft.sseMin}
+                  onChange={(e) => setDraft((prev) => ({ ...prev, sseMin: e.target.value }))}
+                />
+                <input
+                  type="number"
+                  step="any"
+                  placeholder="до"
+                  value={draft.sseMax}
+                  onChange={(e) => setDraft((prev) => ({ ...prev, sseMax: e.target.value }))}
+                />
+              </div>
+            </div>
+
+            <div className="selector-range-field">
+              <span className="selector-field-label">MAE |S|</span>
+              <div className="selector-range-inputs">
+                <input
+                  type="number"
+                  step="any"
+                  placeholder="от"
+                  value={draft.maeMin}
+                  onChange={(e) => setDraft((prev) => ({ ...prev, maeMin: e.target.value }))}
+                />
+                <input
+                  type="number"
+                  step="any"
+                  placeholder="до"
+                  value={draft.maeMax}
+                  onChange={(e) => setDraft((prev) => ({ ...prev, maeMax: e.target.value }))}
+                />
+              </div>
+            </div>
+
+            <label className="selector-range-field">
+              <span className="selector-field-label">Δf₀ ≥ (дБ)</span>
+              <input
+                type="number"
+                step="any"
+                placeholder="мин. дБ"
+                value={draft.targetDbMin}
+                onChange={(e) => setDraft((prev) => ({ ...prev, targetDbMin: e.target.value }))}
+              />
+            </label>
+
+            <label className="selector-range-field">
+              <span className="selector-field-label">ΔTZ ≥ (МГц)</span>
+              <input
+                type="number"
+                step="any"
+                placeholder="мин. МГц"
+                value={draft.tzMismatchMin}
+                onChange={(e) => setDraft((prev) => ({ ...prev, tzMismatchMin: e.target.value }))}
+              />
+            </label>
+
+            <label className="sample-checkbox-label">
+              <input
+                type="checkbox"
+                checked={draft.tzCountDiffOnly}
+                onChange={(e) => setDraft((prev) => ({ ...prev, tzCountDiffOnly: e.target.checked }))}
+              />
+              <span>Δn TZ ≠ 0</span>
+            </label>
+          </div>
+        </div>
+      ) : null}
+
+      {samplesInfiniteQuery.error instanceof Error ? (
         <div className="alert-error" style={{ marginBottom: 10 }}>
-          {samplesQuery.error.message}
+          {samplesInfiniteQuery.error.message}
         </div>
       ) : null}
 
       <div className="stack">
-        <div className="table-scroll" style={{ maxHeight: 280 }}>
-          <table>
-            <thead>
-              <tr>
-                <th>ID</th>
-                <th>Файл</th>
-                <th>SSE</th>
-                <th>MAE |S|</th>
-                <th>Δf₀ (дБ)</th>
-                <th>ΔTZ (МГц)</th>
-              </tr>
-            </thead>
-            <tbody>
-              {(items ?? []).map((item) => {
-                const isSel = item.sample_id === selectedSampleId;
-                const tzTxt = item.tz_mismatch_mhz === null ? '—' : item.tz_mismatch_mhz.toFixed(2);
-                return (
-                  <tr
-                    key={item.sample_id}
-                    className={`clickable${isSel ? ' selected-row' : ''}`}
-                    onClick={() => setPickedSample({ modelId: selectedModelId, split, sampleId: item.sample_id })}
+        <div className="sample-table-loading-shell">
+          <div
+            ref={scrollRootRef}
+            className={`table-scroll${isListLoading ? ' is-updating' : ''}`}
+            style={{ maxHeight: 300 }}
+          >
+            <table>
+              <thead>
+                <tr>
+                  <th
+                    className={`sortable-th${sortBy === 'sample_id' ? ' is-sorted' : ''}`}
+                    onClick={() => handleColumnSort('sample_id')}
                   >
-                    <td className="mono">{item.sample_id}</td>
-                    <td className="mono" title={item.full_path}>
-                      {item.filename}
-                    </td>
-                    <td className="mono">{item.sse.toFixed(3)}</td>
-                    <td className="mono">{item.mae_mag.toFixed(5)}</td>
-                    <td className="mono">{item.target_freq_db_diff.toFixed(3)}</td>
-                    <td className="mono">
-                      {tzTxt} (Δn={item.tz_count_diff})
+                    ID{renderSortIcon('sample_id')}
+                  </th>
+                  <th
+                    className={`sortable-th${sortBy === 'filename' ? ' is-sorted' : ''}`}
+                    onClick={() => handleColumnSort('filename')}
+                  >
+                    Файл{renderSortIcon('filename')}
+                  </th>
+                  <th
+                    className={`sortable-th${sortBy === 'sse' ? ' is-sorted' : ''}`}
+                    onClick={() => handleColumnSort('sse')}
+                  >
+                    SSE{renderSortIcon('sse')}
+                  </th>
+                  <th
+                    className={`sortable-th${sortBy === 'mae_mag' ? ' is-sorted' : ''}`}
+                    onClick={() => handleColumnSort('mae_mag')}
+                  >
+                    MAE |S|{renderSortIcon('mae_mag')}
+                  </th>
+                  <th
+                    className={`sortable-th${sortBy === 'target_freq_db_diff' ? ' is-sorted' : ''}`}
+                    onClick={() => handleColumnSort('target_freq_db_diff')}
+                  >
+                    Δf₀ (дБ){renderSortIcon('target_freq_db_diff')}
+                  </th>
+                  <th
+                    className={`sortable-th${sortBy === 'passband_max_db_diff' ? ' is-sorted' : ''}`}
+                    onClick={() => handleColumnSort('passband_max_db_diff')}
+                  >
+                    Δполосой (дБ){renderSortIcon('passband_max_db_diff')}
+                  </th>
+                  <th
+                    className={`sortable-th${sortBy === 'tz_mismatch_mhz' ? ' is-sorted' : ''}`}
+                    onClick={() => handleColumnSort('tz_mismatch_mhz')}
+                  >
+                    ΔTZ (МГц){renderSortIcon('tz_mismatch_mhz')}
+                  </th>
+                  <th
+                    className={`sortable-th${sortBy === 'tz_count_diff' ? ' is-sorted' : ''}`}
+                    onClick={() => handleColumnSort('tz_count_diff')}
+                  >
+                    Δn TZ{renderSortIcon('tz_count_diff')}
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {items.length === 0 && !samplesInfiniteQuery.isFetching ? (
+                  <tr>
+                    <td colSpan={8} className="muted" style={{ textAlign: 'center', padding: 20 }}>
+                      Нет примеров по заданным фильтрам
                     </td>
                   </tr>
-                );
-              })}
-            </tbody>
-          </table>
+                ) : (
+                  items.map((item) => {
+                    const isSel = item.sample_id === selectedSampleId;
+                    const tzTxt = item.tz_mismatch_mhz === null ? '—' : item.tz_mismatch_mhz.toFixed(2);
+                    return (
+                      <tr
+                        key={item.sample_id}
+                        className={`clickable${isSel ? ' selected-row' : ''}`}
+                        onClick={() => setPickedSample({ modelId: selectedModelId, split, sampleId: item.sample_id })}
+                      >
+                        <td className="mono">{item.sample_id}</td>
+                        <td className="mono" title={item.full_path}>
+                          {item.filename}
+                        </td>
+                        <td className="mono">{item.sse.toFixed(3)}</td>
+                        <td className="mono">{item.mae_mag.toFixed(5)}</td>
+                        <td className="mono">{item.target_freq_db_diff.toFixed(3)}</td>
+                        <td className="mono">{item.passband_max_db_diff.toFixed(3)}</td>
+                        <td className="mono">{tzTxt}</td>
+                        <td className="mono">{item.tz_count_diff}</td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+
+            {isFetchingNextPage ? (
+              <div className="sample-infinite-status">
+                <span className="spinner" />
+                <span>Загрузка следующих примеров…</span>
+              </div>
+            ) : hasNextPage ? (
+              <div className="sample-infinite-status">Прокрутите ниже для подгрузки ещё…</div>
+            ) : items.length > 0 ? (
+              <div className="sample-infinite-status">Загружены все {items.length} примеров</div>
+            ) : null}
+
+            <div ref={sentinelRef} className="sample-infinite-sentinel" />
+          </div>
+
+          {isListLoading ? (
+            <div className="sample-table-spinner-overlay" aria-live="polite">
+              <span className="spinner-lg" />
+              <span className="sample-chart-spinner-text">Обновление списка примеров…</span>
+            </div>
+          ) : null}
         </div>
 
         <div className="card-deep stack">
@@ -237,85 +560,29 @@ export function SampleExplorer({
             <div>
               <h2>
                 {detail
-                  ? `Пример val_id=${detail.sample_id} (индекс датасета #${detail.dataset_idx})`
+                  ? `Пример val_id=${detail.sample_id} · датасет #${detail.dataset_idx}`
                   : 'Выберите пример в таблице выше'}
               </h2>
-              <div className="muted mono" style={{ fontSize: 11.5 }}>
-                {detail ? detail.filename : '—'}
-              </div>
+              {detail ? (
+                <div className="muted mono" style={{ fontSize: 11.5 }}>
+                  {detail.filename}
+                </div>
+              ) : null}
             </div>
             <Link to={simulatorHref} className="btn btn-primary btn-sm">
-              Открыть эти 17 параметров в 3D-симуляторе →
+              Открыть в 3D-симуляторе →
             </Link>
           </div>
 
-          <div className="kpi-grid">
-            <KpiCard compact label="SSE" value={detail ? detail.metrics.sse.toFixed(5) : '—'} />
-            <KpiCard compact label="MAE |S|" value={detail ? detail.metrics.mae_mag.toFixed(5) : '—'} />
-            <KpiCard
-              compact
-              label="Δ|S₂₁(f₀)| / полоса"
-              value={
-                detail
-                  ? `${detail.metrics.target_freq_db_diff.toFixed(3)} / ${detail.metrics.passband_max_db_diff.toFixed(3)} дБ`
-                  : '—'
-              }
-            />
-            <KpiCard
-              compact
-              label="Сдвиг TZ / Δчисла"
-              value={
-                detail
-                  ? `${detail.metrics.tz_mismatch_mhz === null ? '—' : `${detail.metrics.tz_mismatch_mhz.toFixed(2)} МГц`} / ${detail.metrics.tz_count_diff}`
-                  : '—'
-              }
-            />
-          </div>
-
-          <SParamToggleBar
-            visibleS={visibleS}
-            showTz={showTz}
-            onToggleS={toggleS}
-            onToggleTz={() => setShowTz((v) => !v)}
-            onShowAll={() => {
-              setVisibleS({ s21: true, s11: true, s22: true });
-              setShowTz(true);
-            }}
-            zoomMode={zoomMode}
-            hasCustomZoom={customXRange !== null}
-            onZoomChange={(m) => {
-              setZoomMode(m);
-              setCustomXRange(null);
-            }}
-            onResetCustomZoom={() => setCustomXRange(null)}
-            tzLabel="TZ-маркеры"
-          />
-
           {detail ? (
-            <div className={detailQuery.isFetching ? 'is-updating' : undefined}>
-              <SampleComparisonCharts
-                detail={detail}
-                visibleS={visibleS}
-                showTz={showTz}
-                zoomMode={zoomMode}
-                customXRange={customXRange}
-                onUserZoom={(min, max) => setCustomXRange([min, max])}
-                onResetZoom={() => {
-                  setZoomMode('full');
-                  setCustomXRange(null);
-                }}
-              />
-            </div>
-          ) : (
-            <div className="skeleton" style={{ height: 420 }} />
-          )}
-
-          {detail ? (
-            <div className="card" style={{ padding: 12 }}>
-              <div className="section-header" style={{ marginBottom: 8 }}>
-                <h2>17 геометрических параметров примера</h2>
-              </div>
-              <div className="table-scroll" style={{ maxHeight: 260 }}>
+            <details className="card sample-params-details">
+              <summary className="sample-params-summary">
+                <span>17 геометрических параметров примера</span>
+                <span className="muted" style={{ fontSize: 11.5, fontWeight: 400 }}>
+                  нажмите, чтобы развернуть
+                </span>
+              </summary>
+              <div className="table-scroll" style={{ maxHeight: 260, marginTop: 8 }}>
                 <table>
                   <thead>
                     <tr>
@@ -339,8 +606,55 @@ export function SampleExplorer({
                   </tbody>
                 </table>
               </div>
-            </div>
+            </details>
           ) : null}
+
+          <SParamToggleBar
+            visibleS={visibleS}
+            showTz={showTz}
+            onToggleS={toggleS}
+            onToggleTz={() => setShowTz((v) => !v)}
+            onShowAll={() => {
+              setVisibleS({ s21: true, s11: true, s22: true });
+              setShowTz(true);
+            }}
+            zoomMode={zoomMode}
+            hasCustomZoom={customXRange !== null}
+            onZoomChange={(m) => {
+              setZoomMode(m);
+              setCustomXRange(null);
+            }}
+            onResetCustomZoom={() => setCustomXRange(null)}
+            tzLabel="TZ-маркеры"
+          />
+
+          <div className="sample-charts-loading-shell">
+            {detail ? (
+              <div className={detailQuery.isFetching ? 'is-updating' : undefined}>
+                <SampleComparisonCharts
+                  detail={detail}
+                  visibleS={visibleS}
+                  showTz={showTz}
+                  zoomMode={zoomMode}
+                  customXRange={customXRange}
+                  onUserZoom={(min, max) => setCustomXRange([min, max])}
+                  onResetZoom={() => {
+                    setZoomMode('full');
+                    setCustomXRange(null);
+                  }}
+                />
+              </div>
+            ) : (
+              <div className="skeleton" style={{ height: 420 }} />
+            )}
+
+            {detailQuery.isFetching ? (
+              <div className="sample-chart-spinner-overlay" aria-live="polite">
+                <span className="spinner-lg" />
+                <span className="sample-chart-spinner-text">Загрузка графиков примера…</span>
+              </div>
+            ) : null}
+          </div>
         </div>
       </div>
     </section>

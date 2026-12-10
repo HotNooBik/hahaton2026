@@ -12,10 +12,14 @@ import {
 import { resolveXRange } from '@/domain/sparamMetrics';
 import { useSimulatorStore } from '@/store/simulatorStore';
 
-interface SParamChartsProps {
+export interface SParamChartsProps {
   prediction: PredictResponse | null;
   comparePrediction: PredictResponse | null;
   compact?: boolean;
+  chartMode?: 'both' | 'mag' | 'phase';
+  magHeightOverride?: number;
+  phaseHeightOverride?: number;
+  onTzClick?: (tz: { side: 'left' | 'right'; index: number; freq_ghz: number; depth_db: number }) => void;
 }
 
 function drawDiamond(
@@ -48,6 +52,10 @@ export const SParamCharts = memo(function SParamCharts({
   prediction,
   comparePrediction,
   compact = false,
+  chartMode = 'both',
+  magHeightOverride,
+  phaseHeightOverride,
+  onTzClick,
 }: SParamChartsProps) {
   const visibleS = useSimulatorStore((s) => s.visibleS);
   const showTz = useSimulatorStore((s) => s.showTz);
@@ -56,9 +64,13 @@ export const SParamCharts = memo(function SParamCharts({
   const highlightedTz = useSimulatorStore((s) => s.highlightedTz);
   const setCustomXRange = useSimulatorStore((s) => s.setCustomXRange);
   const setZoomMode = useSimulatorStore((s) => s.setZoomMode);
+  const setHighlightedTz = useSimulatorStore((s) => s.setHighlightedTz);
+  const setTzDrawerOpen = useSimulatorStore((s) => s.setTzDrawerOpen);
 
-  const magHeight = compact ? 300 : 410;
-  const phaseHeight = compact ? 230 : 300;
+  const magHeight = magHeightOverride ?? (compact ? 300 : 410);
+  const phaseHeight = phaseHeightOverride ?? (compact ? 230 : 300);
+  const showMag = chartMode !== 'phase';
+  const showPhase = chartMode !== 'mag';
 
   const xRange = useMemo(
     () => resolveXRange(zoomMode, prediction?.f_ghz, customXRange),
@@ -351,23 +363,6 @@ export const SParamCharts = memo(function SParamCharts({
               ctx.stroke();
 
               drawDiamond(ctx, px, py, 6.5 * dpr, '#fbbf24', '#070d19', 1.6 * dpr);
-
-              const text = `${tz.freq_ghz.toFixed(4)} ГГц · ${tz.depth_db.toFixed(1)} дБ`;
-              ctx.font = `600 ${11 * dpr}px ui-monospace, monospace`;
-              const tw = ctx.measureText(text).width;
-              const padX = 6 * dpr;
-              const boxW = tw + padX * 2;
-              const boxH = 19 * dpr;
-              const bx = Math.min(bbox.left + bbox.width - boxW - 4 * dpr, Math.max(bbox.left + 4 * dpr, px - boxW / 2));
-              const by = Math.max(bbox.top + 4 * dpr, py - 28 * dpr);
-
-              ctx.fillStyle = 'rgba(7, 13, 25, 0.92)';
-              ctx.strokeStyle = '#f59e0b';
-              ctx.lineWidth = 1 * dpr;
-              ctx.fillRect(bx, by, boxW, boxH);
-              ctx.strokeRect(bx, by, boxW, boxH);
-              ctx.fillStyle = '#fde68a';
-              ctx.fillText(text, bx + padX, by + 13 * dpr);
             } else {
               drawDiamond(ctx, px, py, 5 * dpr, '#f59e0b', '#070d19', 1.2 * dpr);
             }
@@ -391,11 +386,46 @@ export const SParamCharts = memo(function SParamCharts({
     setZoomMode('full');
   }, [setZoomMode]);
 
+  const handleMagPlotClick = useCallback(
+    (u: uPlot, ev: MouseEvent) => {
+      if (!prediction || !showTz || !visibleS.s21) return;
+      const rect = u.over.getBoundingClientRect();
+      const cx = ev.clientX - rect.left;
+      const cy = ev.clientY - rect.top;
+
+      let bestDist = 14;
+      let best: { side: 'left' | 'right'; index: number; freq_ghz: number; depth_db: number } | null = null;
+
+      for (const side of ['left', 'right'] as const) {
+        for (const tz of prediction.transmission_zeros[side]) {
+          const px = u.valToPos(tz.freq_ghz, 'x', false);
+          const py = u.valToPos(tz.depth_db, 'y', false);
+          if (!Number.isFinite(px) || !Number.isFinite(py)) continue;
+          const dist = Math.hypot(cx - px, cy - py);
+          if (dist <= bestDist) {
+            bestDist = dist;
+            best = { side, index: tz.index, freq_ghz: tz.freq_ghz, depth_db: tz.depth_db };
+          }
+        }
+      }
+
+      if (best) {
+        setHighlightedTz(best);
+        if (onTzClick) {
+          onTzClick(best);
+        } else {
+          setTzDrawerOpen(true);
+        }
+      }
+    },
+    [prediction, showTz, visibleS.s21, setHighlightedTz, onTzClick, setTzDrawerOpen],
+  );
+
   if (!prediction) {
     return (
       <div className="stack" style={{ gap: 10 }}>
-        <div className="skeleton" style={{ height: magHeight + 36 }} />
-        <div className="skeleton" style={{ height: phaseHeight + 36 }} />
+        {showMag ? <div className="skeleton" style={{ height: magHeight + 36 }} /> : null}
+        {showPhase ? <div className="skeleton" style={{ height: phaseHeight + 36 }} /> : null}
       </div>
     );
   }
@@ -404,45 +434,50 @@ export const SParamCharts = memo(function SParamCharts({
 
   return (
     <div className="stack" style={{ gap: 10 }}>
-      <div className="plot-card">
-        <div className="plot-card-header">
-          <span className="plot-card-title">АЧХ |S| (дБ) · выделите область для зума, двойной клик — сброс</span>
-          <span className="muted mono" style={{ fontSize: 11 }}>
-            {xRange[0].toFixed(3)}–{xRange[1].toFixed(3)} ГГц
-          </span>
+      {showMag ? (
+        <div className="plot-card">
+          <div className="plot-card-header">
+            <span className="plot-card-title">АЧХ |S| (дБ) · выделите область для зума, двойной клик — сброс</span>
+            <span className="muted mono" style={{ fontSize: 11 }}>
+              {xRange[0].toFixed(3)}–{xRange[1].toFixed(3)} ГГц
+            </span>
+          </div>
+          <UPlotChart
+            structureKey={`mag-${structureKey}`}
+            buildOptions={buildMagOptions}
+            data={magData}
+            height={magHeight}
+            xRange={xRange}
+            resetScalesOnDataChange={false}
+            onDrawOverlay={drawMagOverlay}
+            overlayVersion={overlayKey}
+            onUserZoom={handleUserZoom}
+            onResetZoom={handleResetZoom}
+            onPlotClick={handleMagPlotClick}
+          />
         </div>
-        <UPlotChart
-          structureKey={`mag-${structureKey}`}
-          buildOptions={buildMagOptions}
-          data={magData}
-          height={magHeight}
-          xRange={xRange}
-          resetScalesOnDataChange={false}
-          onDrawOverlay={drawMagOverlay}
-          overlayVersion={overlayKey}
-          onUserZoom={handleUserZoom}
-          onResetZoom={handleResetZoom}
-        />
-      </div>
+      ) : null}
 
-      <div className="plot-card">
-        <div className="plot-card-header">
-          <span className="plot-card-title">ФЧХ ∠S (°) без скачков ±180°</span>
-          <span className="muted mono" style={{ fontSize: 11 }}>
-            синхронный курсор с АЧХ
-          </span>
+      {showPhase ? (
+        <div className="plot-card">
+          <div className="plot-card-header">
+            <span className="plot-card-title">ФЧХ ∠S (°) без скачков ±180°</span>
+            <span className="muted mono" style={{ fontSize: 11 }}>
+              синхронный курсор с АЧХ
+            </span>
+          </div>
+          <UPlotChart
+            structureKey={`phase-${structureKey}`}
+            buildOptions={buildPhaseOptions}
+            data={phaseData}
+            height={phaseHeight}
+            xRange={xRange}
+            resetScalesOnDataChange={false}
+            onUserZoom={handleUserZoom}
+            onResetZoom={handleResetZoom}
+          />
         </div>
-        <UPlotChart
-          structureKey={`phase-${structureKey}`}
-          buildOptions={buildPhaseOptions}
-          data={phaseData}
-          height={phaseHeight}
-          xRange={xRange}
-          resetScalesOnDataChange={false}
-          onUserZoom={handleUserZoom}
-          onResetZoom={handleResetZoom}
-        />
-      </div>
+      ) : null}
     </div>
   );
 });

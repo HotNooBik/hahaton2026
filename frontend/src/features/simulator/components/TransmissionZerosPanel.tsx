@@ -1,18 +1,19 @@
 import { memo } from 'react';
 
 import type { PredictResponse, TransmissionZero } from '@/api/types';
-import { Badge } from '@/components/ui/Badge';
 import { findNearestTzDiffMhz, type TzSide } from '@/domain/sparamMetrics';
 import { useSimulatorStore } from '@/store/simulatorStore';
 
 interface TransmissionZerosPanelProps {
   prediction: PredictResponse | null;
   comparePrediction: PredictResponse | null;
+  onClose?: () => void;
 }
 
 export const TransmissionZerosPanel = memo(function TransmissionZerosPanel({
   prediction,
   comparePrediction,
+  onClose,
 }: TransmissionZerosPanelProps) {
   const highlightedTz = useSimulatorStore((s) => s.highlightedTz);
   const customXRange = useSimulatorStore((s) => s.customXRange);
@@ -108,11 +109,18 @@ export const TransmissionZerosPanel = memo(function TransmissionZerosPanel({
 
   return (
     <aside className="tz-panel" aria-label="Список нулей передачи">
-      <div className="row-wrap" style={{ justifyContent: 'space-between' }}>
-        <div style={{ fontSize: 13.5, fontWeight: 650 }}>Нули передачи (TZ)</div>
-        <Badge className="mono" title="Слева / справа от f₀">
-          Лев: {leftList.length} · Прав: {rightList.length}
-        </Badge>
+      <div className="tz-panel-header">
+        <div className="tz-panel-title">Нули передачи (TZ)</div>
+        {onClose ? (
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={onClose}
+            title="Свернуть панель нулей передачи"
+          >
+            Свернуть ▸
+          </button>
+        ) : null}
       </div>
 
       <div className="muted" style={{ fontSize: 11.5 }}>

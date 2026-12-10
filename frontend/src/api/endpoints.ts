@@ -48,9 +48,27 @@ export const api = {
   getTrainingSummary: (modelId: string | null, signal?: AbortSignal) =>
     requestJson<TrainingSummary>(`/api/training-summary${buildQuery({ model_id: modelId })}`, { signal }),
 
-  getEvalSamples: ({ modelId, split, category, limit, q }: EvalSamplesQuery, signal?: AbortSignal) =>
+  getEvalSamples: (q: EvalSamplesQuery, signal?: AbortSignal) =>
     requestJson<EvalSamplesResponse>(
-      `/api/eval/samples${buildQuery({ model_id: modelId, split, category, limit, q })}`,
+      `/api/eval/samples${buildQuery({
+        model_id: q.modelId,
+        split: q.split,
+        category: q.category,
+        limit: q.limit,
+        offset: q.offset,
+        q: q.q,
+        sort_by: q.sortBy,
+        sort_dir: q.sortDir,
+        sse_min: q.sseMin,
+        sse_max: q.sseMax,
+        mae_min: q.maeMin,
+        mae_max: q.maeMax,
+        target_db_min: q.targetDbMin,
+        target_db_max: q.targetDbMax,
+        tz_mismatch_min: q.tzMismatchMin,
+        tz_mismatch_max: q.tzMismatchMax,
+        tz_count_diff_only: q.tzCountDiffOnly ? 'true' : undefined,
+      })}`,
       { signal },
     ),
 

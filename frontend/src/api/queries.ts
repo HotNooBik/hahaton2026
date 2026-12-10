@@ -1,4 +1,4 @@
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { ApiError } from './client';
 import { api } from './endpoints';
@@ -70,6 +70,18 @@ export function useEvalSamples(query: EvalSamplesQuery) {
   return useQuery({
     queryKey: queryKeys.evalSamples(query),
     queryFn: ({ signal }) => api.getEvalSamples(query, signal),
+    placeholderData: keepPreviousData,
+    staleTime: 10_000,
+  });
+}
+
+export function useInfiniteEvalSamples(query: Omit<EvalSamplesQuery, 'offset'>) {
+  return useInfiniteQuery({
+    queryKey: ['evalSamplesInfinite', query] as const,
+    initialPageParam: 0,
+    queryFn: ({ pageParam, signal }) => api.getEvalSamples({ ...query, offset: pageParam }, signal),
+    getNextPageParam: (lastPage) =>
+      lastPage.has_more ? (lastPage.offset ?? 0) + lastPage.returned : undefined,
     placeholderData: keepPreviousData,
     staleTime: 10_000,
   });

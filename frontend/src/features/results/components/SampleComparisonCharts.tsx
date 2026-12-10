@@ -1,4 +1,4 @@
-import { memo, useCallback, useMemo } from 'react';
+import { memo, useCallback, useMemo, useState } from 'react';
 import type uPlot from 'uplot';
 
 import type { EvalSampleDetail, TransmissionZero } from '@/api/types';
@@ -13,6 +13,7 @@ import { Badge } from '@/components/ui/Badge';
 import {
   findNearestTzDiffMhz,
   resolveXRange,
+  type TzSide,
   type VisibleSParams,
   type ZoomMode,
 } from '@/domain/sparamMetrics';
@@ -27,6 +28,52 @@ interface SampleComparisonChartsProps {
   onResetZoom: () => void;
 }
 
+interface HoveredCompareTz {
+  kind: 'true' | 'pred';
+  side: TzSide;
+  index: number;
+}
+
+function drawDiamond(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  r: number,
+  fill: string,
+  stroke: string,
+  lineWidth: number,
+) {
+  ctx.beginPath();
+  ctx.moveTo(cx, cy - r);
+  ctx.lineTo(cx + r, cy);
+  ctx.lineTo(cx, cy + r);
+  ctx.lineTo(cx - r, cy);
+  ctx.closePath();
+  ctx.fillStyle = fill;
+  ctx.fill();
+  ctx.strokeStyle = stroke;
+  ctx.lineWidth = lineWidth;
+  ctx.stroke();
+}
+
+function drawCircle(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  r: number,
+  fill: string,
+  stroke: string,
+  lineWidth: number,
+) {
+  ctx.beginPath();
+  ctx.arc(cx, cy, r, 0, Math.PI * 2);
+  ctx.fillStyle = fill;
+  ctx.fill();
+  ctx.strokeStyle = stroke;
+  ctx.lineWidth = lineWidth;
+  ctx.stroke();
+}
+
 export const SampleComparisonCharts = memo(function SampleComparisonCharts({
   detail,
   visibleS,
@@ -36,6 +83,7 @@ export const SampleComparisonCharts = memo(function SampleComparisonCharts({
   onUserZoom,
   onResetZoom,
 }: SampleComparisonChartsProps) {
+  const [hoveredTz, setHoveredTz] = useState<HoveredCompareTz | null>(null);
   const xRange = useMemo(
     () => resolveXRange(zoomMode, detail.f_ghz, customXRange),
     [zoomMode, detail.f_ghz, customXRange],
@@ -181,27 +229,202 @@ export const SampleComparisonCharts = memo(function SampleComparisonCharts({
         ctx.moveTo(px, bbox.top);
         ctx.lineTo(px, bbox.top + bbox.height);
         ctx.stroke();
+        ctx.setLineDash([]);
       };
 
-      drawVLine(detail.f0_ghz, 'rgba(148,163,184,0.55)', [4, 4], 1);
+      drawVLine(detail.f0_ghz, 'rgba(148,163,184,0.5)', [4, 4], 1);
+      const f0Px = u.valToPos(detail.f0_ghz, 'x', true);
+      if (Number.isFinite(f0Px)) {
+        ctx.fillStyle = 'rgba(148, 163, 184, 0.85)';
+        ctx.font = `${10.5 * dpr}px ui-monospace, monospace`;
+        ctx.fillText(`f₀ ${detail.f0_ghz.toFixed(2)}`, f0Px + 4 * dpr, bbox.top + 13 * dpr);
+      }
 
       if (showTz && visibleS.s21) {
         for (const side of ['left', 'right'] as const) {
           for (const tz of detail.true.transmission_zeros[side]) {
-            drawVLine(tz.freq_ghz, 'rgba(56,189,248,0.75)', [6, 3, 2, 3], 1.1);
+            const isHi =
+              hoveredTz?.kind === 'true' && hoveredTz.side === side && hoveredTz.index === tz.index;
+            drawVLine(
+              tz.freq_ghz,
+              isHi ? 'rgba(56,189,248,0.85)' : 'rgba(56,189,248,0.42)',
+              [6, 3, 2, 3],
+              isHi ? 1.5 : 1,
+            );
+            const px = u.valToPos(tz.freq_ghz, 'x', true);
+            const py = u.valToPos(tz.depth_db, 'y', true);
+            if (!Number.isFinite(px) || !Number.isFinite(py)) continue;
+            if (isHi) {
+              ctx.beginPath();
+              ctx.arc(px, py, 10 * dpr, 0, Math.PI * 2);
+              ctx.strokeStyle = 'rgba(56, 189, 248, 0.9)';
+              ctx.lineWidth = 2 * dpr;
+              ctx.stroke();
+            }
+            drawCircle(ctx, px, py, (isHi ? 6 : 4.6) * dpr, '#38bdf8', '#070d19', 1.4 * dpr);
           }
+
           for (const tz of detail.pred.transmission_zeros[side]) {
-            drawVLine(tz.freq_ghz, 'rgba(245,158,11,0.85)', [2, 3], 1.3);
+            const isHi =
+              hoveredTz?.kind === 'pred' && hoveredTz.side === side && hoveredTz.index === tz.index;
+            drawVLine(
+              tz.freq_ghz,
+              isHi ? 'rgba(251,191,36,0.92)' : 'rgba(245,158,11,0.52)',
+              [2, 3],
+              isHi ? 1.6 : 1.1,
+            );
+            const px = u.valToPos(tz.freq_ghz, 'x', true);
+            const py = u.valToPos(tz.depth_db, 'y', true);
+            if (!Number.isFinite(px) || !Number.isFinite(py)) continue;
+            if (isHi) {
+              ctx.beginPath();
+              ctx.arc(px, py, 10.5 * dpr, 0, Math.PI * 2);
+              ctx.strokeStyle = 'rgba(251, 191, 36, 0.92)';
+              ctx.lineWidth = 2 * dpr;
+              ctx.stroke();
+            }
+            drawDiamond(ctx, px, py, (isHi ? 7 : 5.5) * dpr, '#f59e0b', '#070d19', 1.4 * dpr);
           }
         }
       }
       ctx.setLineDash([]);
       ctx.restore();
     },
-    [detail, showTz, visibleS.s21],
+    [detail, showTz, visibleS.s21, hoveredTz],
+  );
+
+  const drawPhaseOverlay = useCallback(
+    (u: uPlot) => {
+      const dpr = window.devicePixelRatio || 1;
+      const { ctx, bbox } = u;
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(bbox.left, bbox.top, bbox.width, bbox.height);
+      ctx.clip();
+
+      const drawVLine = (freqGhz: number, stroke: string, dash: number[], width: number) => {
+        const px = u.valToPos(freqGhz, 'x', true);
+        if (!Number.isFinite(px)) return;
+        ctx.strokeStyle = stroke;
+        ctx.lineWidth = width * dpr;
+        ctx.setLineDash(dash.map((d) => d * dpr));
+        ctx.beginPath();
+        ctx.moveTo(px, bbox.top);
+        ctx.lineTo(px, bbox.top + bbox.height);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      };
+
+      drawVLine(detail.f0_ghz, 'rgba(148,163,184,0.45)', [4, 4], 1);
+
+      if (showTz && visibleS.s21) {
+        for (const side of ['left', 'right'] as const) {
+          for (const tz of detail.true.transmission_zeros[side]) {
+            const isHi =
+              hoveredTz?.kind === 'true' && hoveredTz.side === side && hoveredTz.index === tz.index;
+            drawVLine(
+              tz.freq_ghz,
+              isHi ? 'rgba(56,189,248,0.85)' : 'rgba(56,189,248,0.38)',
+              [6, 3, 2, 3],
+              isHi ? 1.5 : 1,
+            );
+            const phaseVal = detail.true.s21_phase_deg[tz.index];
+            if (typeof phaseVal === 'number' && Number.isFinite(phaseVal)) {
+              const px = u.valToPos(tz.freq_ghz, 'x', true);
+              const py = u.valToPos(phaseVal, 'y', true);
+              if (Number.isFinite(px) && Number.isFinite(py)) {
+                drawCircle(ctx, px, py, (isHi ? 5.5 : 4) * dpr, '#38bdf8', '#070d19', 1.3 * dpr);
+              }
+            }
+          }
+
+          for (const tz of detail.pred.transmission_zeros[side]) {
+            const isHi =
+              hoveredTz?.kind === 'pred' && hoveredTz.side === side && hoveredTz.index === tz.index;
+            drawVLine(
+              tz.freq_ghz,
+              isHi ? 'rgba(251,191,36,0.92)' : 'rgba(245,158,11,0.48)',
+              [2, 3],
+              isHi ? 1.6 : 1.1,
+            );
+            const phaseVal = detail.pred.s21_phase_deg[tz.index];
+            if (typeof phaseVal === 'number' && Number.isFinite(phaseVal)) {
+              const px = u.valToPos(tz.freq_ghz, 'x', true);
+              const py = u.valToPos(phaseVal, 'y', true);
+              if (Number.isFinite(px) && Number.isFinite(py)) {
+                drawDiamond(ctx, px, py, (isHi ? 6.5 : 4.8) * dpr, '#f59e0b', '#070d19', 1.3 * dpr);
+              }
+            }
+          }
+        }
+      }
+
+      ctx.setLineDash([]);
+      ctx.restore();
+    },
+    [detail, showTz, visibleS.s21, hoveredTz],
+  );
+
+  const handleTzZoomToggle = useCallback(
+    (freqGhz: number) => {
+      const targetMin = freqGhz - 0.015;
+      const targetMax = freqGhz + 0.015;
+      if (
+        customXRange &&
+        Math.abs(customXRange[0] - targetMin) < 1e-4 &&
+        Math.abs(customXRange[1] - targetMax) < 1e-4
+      ) {
+        onResetZoom();
+      } else {
+        onUserZoom(targetMin, targetMax);
+      }
+    },
+    [customXRange, onResetZoom, onUserZoom],
+  );
+
+  const handleMagPlotClick = useCallback(
+    (u: uPlot, ev: MouseEvent) => {
+      if (!showTz || !visibleS.s21) return;
+      const rect = u.over.getBoundingClientRect();
+      const cx = ev.clientX - rect.left;
+      const cy = ev.clientY - rect.top;
+
+      let bestDist = 14;
+      let best: { kind: 'true' | 'pred'; side: TzSide; index: number; freq_ghz: number } | null = null;
+
+      for (const side of ['left', 'right'] as const) {
+        for (const tz of detail.pred.transmission_zeros[side]) {
+          const px = u.valToPos(tz.freq_ghz, 'x', false);
+          const py = u.valToPos(tz.depth_db, 'y', false);
+          if (!Number.isFinite(px) || !Number.isFinite(py)) continue;
+          const dist = Math.hypot(cx - px, cy - py);
+          if (dist <= bestDist) {
+            bestDist = dist;
+            best = { kind: 'pred', side, index: tz.index, freq_ghz: tz.freq_ghz };
+          }
+        }
+        for (const tz of detail.true.transmission_zeros[side]) {
+          const px = u.valToPos(tz.freq_ghz, 'x', false);
+          const py = u.valToPos(tz.depth_db, 'y', false);
+          if (!Number.isFinite(px) || !Number.isFinite(py)) continue;
+          const dist = Math.hypot(cx - px, cy - py);
+          if (dist <= bestDist) {
+            bestDist = dist;
+            best = { kind: 'true', side, index: tz.index, freq_ghz: tz.freq_ghz };
+          }
+        }
+      }
+
+      if (best) {
+        setHoveredTz({ kind: best.kind, side: best.side, index: best.index });
+        handleTzZoomToggle(best.freq_ghz);
+      }
+    },
+    [detail, showTz, visibleS.s21, handleTzZoomToggle],
   );
 
   const renderTzSide = (
+    side: TzSide,
     title: string,
     trueList: readonly TransmissionZero[],
     predList: readonly TransmissionZero[],
@@ -223,14 +446,26 @@ export const SampleComparisonCharts = memo(function SampleComparisonCharts({
               — нет —
             </div>
           ) : (
-            trueList.map((tz, i) => (
-              <div key={`t-${tz.index}`} className="row-wrap mono" style={{ justifyContent: 'space-between', fontSize: 11.5 }}>
-                <span style={{ color: '#38bdf8' }}>
-                  T{i + 1}: {tz.freq_ghz.toFixed(4)} ГГц
-                </span>
-                <span>{tz.depth_db.toFixed(1)} дБ</span>
-              </div>
-            ))
+            trueList.map((tz, i) => {
+              const isHi =
+                hoveredTz?.kind === 'true' && hoveredTz.side === side && hoveredTz.index === tz.index;
+              return (
+                <button
+                  key={`t-${tz.index}`}
+                  type="button"
+                  className={`cmp-tz-row mono${isHi ? ' is-active' : ''}`}
+                  onMouseEnter={() => setHoveredTz({ kind: 'true', side, index: tz.index })}
+                  onMouseLeave={() => setHoveredTz(null)}
+                  onClick={() => handleTzZoomToggle(tz.freq_ghz)}
+                  title="Клик — приблизить ±15 МГц вокруг TZ"
+                >
+                  <span style={{ color: '#38bdf8' }}>
+                    ● T{i + 1}: {tz.freq_ghz.toFixed(4)} ГГц
+                  </span>
+                  <span>{tz.depth_db.toFixed(1)} дБ</span>
+                </button>
+              );
+            })
           )}
         </div>
 
@@ -245,16 +480,26 @@ export const SampleComparisonCharts = memo(function SampleComparisonCharts({
           ) : (
             predList.map((tz, i) => {
               const diffMhz = findNearestTzDiffMhz(tz, trueList);
+              const isHi =
+                hoveredTz?.kind === 'pred' && hoveredTz.side === side && hoveredTz.index === tz.index;
               return (
-                <div key={`p-${tz.index}`} className="row-wrap mono" style={{ justifyContent: 'space-between', fontSize: 11.5 }}>
+                <button
+                  key={`p-${tz.index}`}
+                  type="button"
+                  className={`cmp-tz-row mono${isHi ? ' is-active' : ''}`}
+                  onMouseEnter={() => setHoveredTz({ kind: 'pred', side, index: tz.index })}
+                  onMouseLeave={() => setHoveredTz(null)}
+                  onClick={() => handleTzZoomToggle(tz.freq_ghz)}
+                  title="Клик — приблизить ±15 МГц вокруг TZ"
+                >
                   <span style={{ color: '#f59e0b' }}>
-                    P{i + 1}: {tz.freq_ghz.toFixed(4)}
+                    ◆ P{i + 1}: {tz.freq_ghz.toFixed(4)}
                   </span>
                   <span>
                     {tz.depth_db.toFixed(1)} дБ
                     {diffMhz !== null ? ` (${diffMhz >= 0 ? '+' : ''}${diffMhz.toFixed(1)} МГц)` : ''}
                   </span>
-                </div>
+                </button>
               );
             })
           )}
@@ -263,7 +508,7 @@ export const SampleComparisonCharts = memo(function SampleComparisonCharts({
     </div>
   );
 
-  const overlayKey = `${showTz}-${visibleS.s21}`;
+  const overlayKey = `${detail.model_id}-${detail.sample_id}-${showTz}-${visibleS.s21}-${hoveredTz?.kind ?? ''}-${hoveredTz?.side ?? ''}-${hoveredTz?.index ?? ''}`;
 
   return (
     <div className="charts-with-tz">
@@ -283,6 +528,7 @@ export const SampleComparisonCharts = memo(function SampleComparisonCharts({
             overlayVersion={overlayKey}
             onUserZoom={onUserZoom}
             onResetZoom={onResetZoom}
+            onPlotClick={handleMagPlotClick}
           />
         </div>
 
@@ -297,6 +543,8 @@ export const SampleComparisonCharts = memo(function SampleComparisonCharts({
             height={270}
             xRange={xRange}
             resetScalesOnDataChange={false}
+            onDrawOverlay={drawPhaseOverlay}
+            overlayVersion={overlayKey}
             onUserZoom={onUserZoom}
             onResetZoom={onResetZoom}
           />
@@ -328,10 +576,10 @@ export const SampleComparisonCharts = memo(function SampleComparisonCharts({
           </Badge>
         </div>
         <div className="muted" style={{ fontSize: 11.5 }}>
-          Голубой штрих-пунктир — целевой EM; янтарный пунктир — предсказание модели.
+          Голубой круг (●) — целевой EM; янтарный ромб (◆) — предсказание модели. Клик приближает ±15 МГц.
         </div>
-        {renderTzSide('Левый склон', detail.true.transmission_zeros.left, detail.pred.transmission_zeros.left)}
-        {renderTzSide('Правый склон', detail.true.transmission_zeros.right, detail.pred.transmission_zeros.right)}
+        {renderTzSide('left', 'Левый склон', detail.true.transmission_zeros.left, detail.pred.transmission_zeros.left)}
+        {renderTzSide('right', 'Правый склон', detail.true.transmission_zeros.right, detail.pred.transmission_zeros.right)}
       </aside>
     </div>
   );

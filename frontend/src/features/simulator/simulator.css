@@ -1,0 +1,253 @@
+/* Simulator Page Extensions: Collapsible TZ Drawer & Parameter OOB/Selection States */
+
+.charts-tz-shell {
+  display: flex;
+  align-items: stretch;
+  gap: 10px;
+  min-width: 0;
+}
+
+.charts-tz-main {
+  position: relative;
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.charts-dimmed {
+  opacity: 0.56;
+  transition: opacity 0.14s ease;
+}
+
+.charts-fetching-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  z-index: 6;
+}
+
+.charts-fetching-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 13px;
+  border-radius: 999px;
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  background: rgba(7, 13, 25, 0.88);
+  backdrop-filter: blur(8px);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  color: #e2e8f0;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.charts-fetching-spinner {
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  border: 2px solid rgba(56, 189, 248, 0.25);
+  border-top-color: var(--s21);
+  animation: spin 0.7s linear infinite;
+}
+
+.tz-collapsed-rail {
+  flex: 0 0 42px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 12px 4px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg-deep);
+  color: var(--fg);
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s, color 0.15s;
+}
+
+.tz-collapsed-rail:hover {
+  border-color: var(--tz);
+  background: rgba(245, 158, 11, 0.09);
+}
+
+.tz-rail-arrow {
+  font-size: 11px;
+  color: var(--tz);
+  line-height: 1;
+}
+
+.tz-rail-label {
+  writing-mode: vertical-rl;
+  text-orientation: mixed;
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+}
+
+.tz-collapsed-rail:hover .tz-rail-label {
+  color: var(--fg);
+}
+
+.tz-rail-badge {
+  padding: 2px 5px;
+  border-radius: 6px;
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  background: rgba(245, 158, 11, 0.14);
+  color: #fbbf24;
+  font-size: 10.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.tz-drawer-open {
+  flex: 0 0 300px;
+  width: 300px;
+  min-width: 0;
+  animation: tz-drawer-in 0.18s ease-out;
+}
+
+@keyframes tz-drawer-in {
+  from {
+    opacity: 0;
+    transform: translateX(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@media (max-width: 980px) {
+  .charts-tz-shell {
+    flex-direction: column;
+  }
+
+  .tz-collapsed-rail {
+    flex: none;
+    flex-direction: row;
+    width: 100%;
+    padding: 8px 12px;
+  }
+
+  .tz-rail-label {
+    writing-mode: horizontal-tb;
+  }
+
+  .tz-drawer-open {
+    flex: none;
+    width: 100%;
+  }
+}
+
+/* Parameter Panel Selection & Out-of-Bounds Indicators */
+.param-row.is-selected {
+  border-color: rgba(56, 189, 248, 0.55);
+  box-shadow: inset 2px 0 0 var(--s21);
+}
+
+.param-row.is-oob {
+  background: rgba(245, 158, 11, 0.06);
+  border-color: rgba(245, 158, 11, 0.25);
+}
+
+.param-row.is-oob.active {
+  background: rgba(245, 158, 11, 0.11);
+  border-color: rgba(245, 158, 11, 0.45);
+}
+
+.param-num-input.is-oob {
+  border-color: rgba(245, 158, 11, 0.72);
+  color: #fde68a;
+  background: rgba(245, 158, 11, 0.1);
+}
+
+.param-num-input.is-oob:focus {
+  outline: 1px solid var(--tz);
+  border-color: var(--tz);
+}
+
+.param-oob-badge {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 5px;
+  padding: 0 4px;
+  border-radius: 4px;
+  border: 1px solid rgba(245, 158, 11, 0.5);
+  background: rgba(245, 158, 11, 0.16);
+  color: #fbbf24;
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1.4;
+  vertical-align: middle;
+}
+
+/* Parameter Panel Unified Toolbar */
+.param-toolbar-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 8px;
+  margin-bottom: 10px;
+}
+
+.param-auto-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.param-auto-checkbox {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  cursor: pointer;
+  accent-color: var(--s21);
+}
+
+.param-auto-inactive-btn:disabled {
+  opacity: 0.62;
+  color: var(--muted);
+  border-color: var(--border);
+  background: rgba(15, 23, 42, 0.65);
+  cursor: default;
+}
+
+.param-dice-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  padding: 4px 7px;
+}
+
+.param-group-pills {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 5px;
+  margin-left: auto;
+}
+
+/* TZ Drawer Single-Line Header */
+.tz-panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: nowrap;
+}
+
+.tz-panel-title {
+  font-size: 13.5px;
+  font-weight: 650;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

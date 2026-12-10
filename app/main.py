@@ -824,15 +824,23 @@ def get_training_summary(
         diag = registry.get_diagnostics(mid)
 
     histories = {}
+    error_histograms: dict[str, object] = {}
     for entry in registry.list_models():
+        eid = entry["model_id"]
         if entry["has_history"]:
-            hist = registry.get_history(entry["model_id"])
+            hist = registry.get_history(eid)
             if hist:
-                histories[entry["model_id"]] = [
+                histories[eid] = [
                     {"epoch": row["epoch"], "val_r2": round(float(row["val_r2"]), 6)}
                     for row in hist
                     if "val_r2" in row
                 ]
+        if entry["is_evaluated"]:
+            try:
+                model_diag = registry.get_diagnostics(eid)
+                error_histograms[eid] = model_diag["histograms"]
+            except FileNotFoundError:
+                pass
 
     return {
         "best_model_id": registry.get_best_model_id(),
@@ -843,6 +851,7 @@ def get_training_summary(
         "models": registry.list_models(),
         "svd_audit": request.app.state.svd_audit,
         "histories": histories,
+        "error_histograms": error_histograms,
         "physics_checks": diag["physics_checks"] if diag else {},
         "verdict": selected_entry["verdict"],
     }
@@ -870,7 +879,28 @@ def get_eval_samples(
     split: Literal["val", "internal_test"] = Query(default="val"),
     category: Literal["all", "best", "worst", "high_target_db_diff", "tz_mismatch"] = Query(default="all"),
     limit: int = Query(default=50, ge=1, le=1000),
+    offset: int = Query(default=0, ge=0),
     q: str = Query(default="", description="Поиск по sample_id или имени файла"),
+    sort_by: Literal[
+        "sample_id",
+        "filename",
+        "sse",
+        "mae_mag",
+        "target_freq_db_diff",
+        "passband_max_db_diff",
+        "tz_mismatch_mhz",
+        "tz_count_diff",
+    ] = Query(default="sse"),
+    sort_dir: Literal["asc", "desc"] = Query(default="desc"),
+    sse_min: float | None = Query(default=None),
+    sse_max: float | None = Query(default=None),
+    mae_min: float | None = Query(default=None),
+    mae_max: float | None = Query(default=None),
+    target_db_min: float | None = Query(default=None),
+    target_db_max: float | None = Query(default=None),
+    tz_mismatch_min: float | None = Query(default=None),
+    tz_mismatch_max: float | None = Query(default=None),
+    tz_count_diff_only: bool = Query(default=False),
 ) -> dict[str, object]:
     _check_split_access(split)
     registry: ModelRegistry = request.app.state.registry
@@ -881,18 +911,63 @@ def get_eval_samples(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     if category == "all":
-        items = diag["samples"]
+        items = list(diag["samples"])
     else:
-        items = diag["top_lists"][category]
+        items = list(diag["top_lists"][category])
 
     query_str = q.strip().lower()
     if query_str:
-        base_pool = diag["samples"] if category == "all" else items
         items = [
             row
-            for row in base_pool
+            for row in items
             if query_str in str(row["sample_id"]) or query_str in row["filename"].lower()
         ]
+
+    if sse_min is not None:
+        items = [row for row in items if float(row["sse"]) >= sse_min]
+    if sse_max is not None:
+        items = [row for row in items if float(row["sse"]) <= sse_max]
+    if mae_min is not None:
+        items = [row for row in items if float(row["mae_mag"]) >= mae_min]
+    if mae_max is not None:
+        items = [row for row in items if float(row["mae_mag"]) <= mae_max]
+    if target_db_min is not None:
+        items = [row for row in items if float(row["target_freq_db_diff"]) >= target_db_min]
+    if target_db_max is not None:
+        items = [row for row in items if float(row["target_freq_db_diff"]) <= target_db_max]
+    if tz_mismatch_min is not None or tz_mismatch_max is not None:
+        filtered_tz = []
+        for row in items:
+            tz_val = row.get("tz_mismatch_mhz")
+            if tz_val is None:
+                continue
+            tz_f = float(tz_val)
+            if tz_mismatch_min is not None and tz_f < tz_mismatch_min:
+                continue
+            if tz_mismatch_max is not None and tz_f > tz_mismatch_max:
+                continue
+            filtered_tz.append(row)
+        items = filtered_tz
+    if tz_count_diff_only:
+        items = [row for row in items if int(row.get("tz_count_diff", 0)) != 0]
+
+    is_desc = sort_dir == "desc"
+    if sort_by == "filename":
+        items.sort(key=lambda r: Path(r["filename"]).name.lower(), reverse=is_desc)
+    elif sort_by == "tz_mismatch_mhz":
+        items.sort(
+            key=lambda r: (
+                r.get("tz_mismatch_mhz") is None,
+                (-float(r["tz_mismatch_mhz"]) if is_desc else float(r["tz_mismatch_mhz"]))
+                if r.get("tz_mismatch_mhz") is not None
+                else 0.0,
+            )
+        )
+    else:
+        items.sort(key=lambda r: float(r[sort_by]), reverse=is_desc)
+
+    total_filtered = len(items)
+    page = items[offset : offset + limit]
 
     slim_items = [
         {
@@ -908,7 +983,7 @@ def get_eval_samples(
             "tz_mismatch_mhz": r["tz_mismatch_mhz"],
             "tz_depth_diff_db": r["tz_depth_diff_db"],
         }
-        for r in items[:limit]
+        for r in page
     ]
 
     return {
@@ -916,7 +991,11 @@ def get_eval_samples(
         "split": split,
         "category": category,
         "total_in_split": diag["n_samples"],
+        "total_filtered": total_filtered,
+        "offset": offset,
+        "limit": limit,
         "returned": len(slim_items),
+        "has_more": (offset + len(slim_items)) < total_filtered,
         "items": slim_items,
         "histograms": diag["histograms"],
     }
